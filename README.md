@@ -193,7 +193,7 @@ assistant: jadx_mode()                                    # idle → decompiling
 assistant: get_all_classes / get_class_source / ...       # served from the decompiled tree
 ```
 
-The decompile runs once with the headless jadx CLI into `~/.cache/jadx-mcp-headless/<apk-stem>/` and is reused across sessions; tools called mid-decompile report "in progress" honestly, and a failed decompile names the retry path. Optionally pin a static default with `JADX_MCP_HEADLESS_APK` (env), `JADX_MCP_JADX_BIN` (binary override) and `JADX_MCP_HEADLESS_REFRESH=1` (force fresh). Every headless result is marked `"headless": true`. Endpoints that genuinely need the live GUI (`fetch_current_class`, `get_selected_text`, `get_smali_of_class`, rename/debug/comment tools) return an explicit `gui_required` error instead of pretending — run apktool for smali. The `jadx_mode` tool reports the active backend at any moment.
+The decompile runs once with the headless jadx CLI into `~/.cache/jadx-mcp-headless/<apk-stem>-<hash>/` (the hash covers the resolved path, size and mtime so same-named APKs never collide) and is reused across sessions; tools called mid-decompile report "in progress" honestly, and a failed decompile names the retry path. Optionally pin a static default with `JADX_MCP_HEADLESS_APK` (env), `JADX_MCP_JADX_BIN` (binary override) and `JADX_MCP_HEADLESS_REFRESH=1` (force fresh). Every headless result is marked `"headless": true`. Endpoints that genuinely need the live GUI (`fetch_current_class`, `get_selected_text`, `get_smali_of_class`, rename/debug/comment tools) return an explicit `gui_required` error instead of pretending — run apktool for smali. The `jadx_mode` tool reports the active backend at any moment.
 
 
 ## 🤖 What is JADX-AI-MCP?

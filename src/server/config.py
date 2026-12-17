@@ -90,6 +90,16 @@ def health_ping() -> Union[str, Dict[str, Any]]:
         return {"error": str(e)}
 
 
+def _record_gui_request(endpoint: str, post: bool = False) -> None:
+    """Update the jadx_mode report when the live JADX-GUI plugin served a call."""
+    try:
+        from src.server import headless
+        action = f"POST '{endpoint}'" if post else f"served '{endpoint}'"
+        headless.record_mode("gui", f"{action} from the JADX-GUI plugin")
+    except Exception:
+        pass
+
+
 async def get_from_jadx(
     endpoint: str,
     params: Dict[str, Any] = None,
@@ -118,6 +128,7 @@ async def get_from_jadx(
             resp = await client.get(url, params=params, timeout=timeout)
             resp.raise_for_status()
 
+            _record_gui_request(endpoint)
             # Try to parse JSON, fallback to text if not valid JSON
             try:
                 return resp.json()
@@ -129,16 +140,7 @@ async def get_from_jadx(
         logger.error(error_msg)
         return {"error": error_msg}
 
-    except httpx.TimeoutException:
-        error_msg = (
-            f"Request to JADX plugin timed out after {timeout}s for endpoint '{endpoint}'. "
-            "The operation may still be running in JADX-GUI. "
-            "For large APKs, code-level searches can take several minutes."
-        )
-        logger.error(error_msg)
-        return {"error": error_msg}
-
-    except httpx.ConnectError:
+    except (httpx.ConnectError, httpx.ConnectTimeout):
         # JADX-GUI plugin unreachable — fall back to the headless backend
         # (jadx CLI decompile served from disk) when it is configured.
         try:
@@ -151,6 +153,15 @@ async def get_from_jadx(
             )
             logger.error(error_msg)
             return {"error": error_msg}
+
+    except httpx.TimeoutException:
+        error_msg = (
+            f"Request to JADX plugin timed out after {timeout}s for endpoint '{endpoint}'. "
+            "The operation may still be running in JADX-GUI. "
+            "For large APKs, code-level searches can take several minutes."
+        )
+        logger.error(error_msg)
+        return {"error": error_msg}
 
     except Exception as e:
         error_msg = f"Unexpected error communicating with JADX plugin: {type(e).__name__}: {str(e)}"
@@ -168,18 +179,12 @@ async def post_to_jadx(endpoint: str, params: Dict[str, Any] = None) -> Union[st
         async with httpx.AsyncClient(trust_env=False) as client:
             resp = await client.post(url, params=params, timeout=30)
             resp.raise_for_status()
+            _record_gui_request(endpoint, post=True)
             try:
                 return resp.json()
             except json.JSONDecodeError:
                 return {"response": resp.text}
-    except httpx.TimeoutException:
-        return {
-            "error": (
-                f"POST to JADX plugin timed out after 30s for endpoint '{endpoint}'. "
-                f"Target: {JADX_HTTP_BASE}"
-            )
-        }
-    except httpx.ConnectError:
+    except (httpx.ConnectError, httpx.ConnectTimeout):
         # Headless fallback for POSTs too (only cache-clear is meaningful
         # headless; everything else returns a gui_required error)
         try:
@@ -187,6 +192,13 @@ async def post_to_jadx(endpoint: str, params: Dict[str, Any] = None) -> Union[st
             return await headless.handle_post(endpoint, params)
         except Exception as e:  # noqa: BLE001
             return {"error": f"Cannot connect to JADX plugin and headless fallback failed: {e}"}
+    except httpx.TimeoutException:
+        return {
+            "error": (
+                f"POST to JADX plugin timed out after 30s for endpoint '{endpoint}'. "
+                f"Target: {JADX_HTTP_BASE}"
+            )
+        }
     except Exception as e:
         return {"error": f"POST to {endpoint} failed: {type(e).__name__}: {str(e)}"}
 

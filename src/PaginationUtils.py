@@ -100,10 +100,10 @@ class PaginationUtils:
         # Validate parameters
         offset, count = PaginationUtils.validate_pagination_params(offset, count)
 
-        # Build query parameters
-        params = {"offset": offset}
-        if count > 0:
-            params["limit"] = count
+        # Build query parameters. Send limit even when count is 0: the plugin
+        # treats a missing limit as its default page size (100), while
+        # limit=0 explicitly means "all remaining items" (count=0 = all).
+        params = {"offset": offset, "limit": count}
         if additional_params:
             params.update(additional_params)
 

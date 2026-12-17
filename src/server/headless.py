@@ -17,7 +17,9 @@ Enabled two ways — no per-APK configuration required:
     JADX_MCP_JADX_BIN       — optional jadx binary (default: "jadx" on PATH)
     JADX_MCP_HEADLESS_REFRESH=1 — force a fresh decompile of the cached APK
 
-The decompile is cached under ~/.cache/jadx-mcp-headless/<apk-stem>/ and
+The decompile is cached under ~/.cache/jadx-mcp-headless/<apk-stem>-<hash>/
+(hash covers the resolved path, size and mtime, so two different APKs with
+the same filename never collide and a replaced APK is decompiled again) and
 reused across sessions. Endpoints that genuinely need the live GUI
 (current-class, selected-text, smali-of-class, rename, debug, comments)
 return a clear gui_required error instead of pretending.
@@ -31,13 +33,16 @@ Honest limits, also surfaced per-result as ``"headless": true``:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 import re
 import shutil
 import subprocess
+import threading
+import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 log = logging.getLogger("jadx-mcp-server.headless")
 
@@ -48,82 +53,68 @@ REFRESH_ENV = "JADX_MCP_HEADLESS_REFRESH"
 CACHE_ROOT = Path(os.environ.get("JADX_MCP_HOME", str(Path.home() / ".cache"))) / "jadx-mcp-headless"
 
 MAX_GREP_MATCHES = 500
+ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
+_CACHE_MARKER = ".headless-complete"
 
-# Endpoints that only the live JADX-GUI plugin can serve
+# Endpoints that only the live JADX-GUI plugin can serve.
 GUI_REQUIRED_ENDPOINTS = {
     "current-class", "selected-text", "smali-of-class",
     "rename-class", "rename-method", "rename-field", "rename-package", "rename-variable",
+    "debug/stack-frames", "debug/threads", "debug/variables",
     "debug-get-stack-frames", "debug-get-threads", "debug-get-variables",
     "add-comment", "list-comments",
 }
 
-# Reported by the jadx_mode tool
+# Reported by the jadx_mode tool.
 last_mode: Dict[str, Any] = {"mode": "unknown", "detail": "no call made yet"}
 
 # Runtime APK override (set by the headless_set_apk tool) and its lifecycle.
 # Priority: runtime override > JADX_MCP_HEADLESS_APK env. The decompile runs
 # in a background thread: headless_set_apk returns immediately and tools
 # called before it finishes report "decompilation in progress" honestly.
+_state_lock = threading.RLock()
+_decompile_lock = threading.Lock()
 _runtime: Dict[str, Any] = {"apk": None}
-_status: Dict[str, Any] = {"state": "idle", "apk": None, "detail": ""}
-import threading  # noqa: E402
+_status: Dict[str, Any] = {"state": "idle", "apk": None, "detail": "", "generation": 0}
+
+
+def record_mode(mode: str, detail: str) -> None:
+    """Record which backend served the most recent tool request."""
+    with _state_lock:
+        last_mode.update({"mode": mode, "detail": detail})
 
 
 def active_apk() -> Optional[str]:
-    return _runtime["apk"] or os.environ.get(APK_ENV) or None
-
-
-def set_apk(apk_path: str, refresh: bool = False) -> Dict[str, Any]:
-    """Point the headless backend at any APK and start its decompile.
-
-    Returns immediately; the decompile runs in a daemon thread. Call
-    jadx_mode to check state (idle → decompiling → ready | failed).
-    """
-    path = Path(apk_path)
-    if not path.is_file():
-        return {"error": f"APK not found: {apk_path}", "headless": True}
-    if _status["state"] == "decompiling" and _status["apk"] == str(path) and not refresh:
-        return {"status": "already_running", "apk": str(path), "headless": True,
-                "note": "a decompile of this APK is already in progress — check jadx_mode"}
-    _runtime["apk"] = str(path)
-    _status.update({"state": "decompiling", "apk": str(path),
-                    "detail": "headless decompile started" if not refresh else "refreshing decompile"})
-    if refresh:
-        shutil.rmtree(_cache_dir(), ignore_errors=True)
-    thread = threading.Thread(target=_bg_decompile, daemon=True)
-    thread.start()
-    return {
-        "status": "started",
-        "apk": str(path),
-        "cache_dir": str(_cache_dir()),
-        "headless": True,
-        "note": ("decompiling in the background — check jadx_mode; tools "
-                 "report 'decompilation in progress' until it is ready"),
-    }
-
-
-def _bg_decompile() -> None:
-    try:
-        info = _decompile_locked()
-        _status.update({"state": "ready", "detail": info})
-        log.info("headless decompile ready: %s", info)
-    except HeadlessUnavailable as exc:
-        _status.update({"state": "failed", "detail": str(exc)})
-        log.error("headless decompile failed: %s", exc)
-
-
-class HeadlessUnavailable(Exception):
-    """Headless fallback cannot proceed (no APK configured, jadx missing, decompile failed)."""
+    with _state_lock:
+        return _runtime["apk"] or os.environ.get(APK_ENV) or None
 
 
 def configured() -> bool:
-    return bool(os.environ.get(APK_ENV))
+    return bool(active_apk())
+
+
+def _cache_key(apk: Optional[str]) -> str:
+    if not apk:
+        return "apk"
+    path = Path(apk).expanduser()
+    stem = re.sub(r"[^A-Za-z0-9._-]", "_", path.stem or "apk")
+    try:
+        resolved = path.resolve()
+        stat = resolved.stat()
+        signature = f"{resolved}|{stat.st_size}|{stat.st_mtime_ns}"
+    except OSError:
+        resolved = path
+        signature = str(path)
+    digest = hashlib.sha1(signature.encode("utf-8", "replace")).hexdigest()[:10]
+    return f"{stem}-{digest}"
+
+
+def _cache_dir_for(apk: Optional[str]) -> Path:
+    return CACHE_ROOT / _cache_key(apk)
 
 
 def _cache_dir() -> Path:
-    apk = active_apk() or ""
-    stem = re.sub(r"[^A-Za-z0-9._-]", "_", Path(apk).stem or "apk") if apk else "apk"
-    return CACHE_ROOT / stem
+    return _cache_dir_for(active_apk())
 
 
 def _sources_dir() -> Path:
@@ -132,6 +123,70 @@ def _sources_dir() -> Path:
 
 def _resources_dir() -> Path:
     return _cache_dir() / "resources"
+
+
+def set_apk(apk_path: str, refresh: bool = False) -> Dict[str, Any]:
+    """Point the headless backend at any APK and start its decompile.
+
+    Returns immediately; the decompile runs in a daemon thread. Call
+    jadx_mode to check state (idle → decompiling → ready | failed).
+    """
+    path = Path(apk_path).expanduser()
+    if not path.is_file():
+        return {"error": f"APK not found: {apk_path}", "headless": True}
+    apk = str(path.resolve())
+    with _state_lock:
+        if _status.get("state") == "decompiling" and _status.get("apk") == apk and not refresh:
+            return {"status": "already_running", "apk": apk, "headless": True,
+                    "note": "a decompile of this APK is already in progress — check jadx_mode"}
+        generation = int(_status.get("generation", 0) or 0) + 1
+        _runtime["apk"] = apk
+        _status.update({
+            "state": "decompiling",
+            "apk": apk,
+            "detail": "headless decompile started" if not refresh else "refreshing decompile",
+            "generation": generation,
+        })
+        cache_dir = str(_cache_dir())
+    thread = threading.Thread(
+        target=_bg_decompile, args=(apk, refresh, generation), daemon=True
+    )
+    thread.start()
+    return {
+        "status": "started",
+        "apk": apk,
+        "cache_dir": cache_dir,
+        "headless": True,
+        "note": ("decompiling in the background — check jadx_mode; tools "
+                 "report 'decompilation in progress' until it is ready"),
+    }
+
+
+def _bg_decompile(apk: str, refresh: bool, generation: int) -> None:
+    try:
+        with _decompile_lock:
+            with _state_lock:
+                current = (
+                    _runtime.get("apk") == apk
+                    and _status.get("generation") == generation
+                )
+            if not current:
+                return
+            info = _decompile_for(apk, refresh=refresh)
+        with _state_lock:
+            if _runtime.get("apk") == apk and _status.get("generation") == generation:
+                _status.update({"state": "ready", "detail": info})
+        log.info("headless decompile ready: %s", info)
+    except Exception as exc:  # noqa: BLE001 — worker thread must never die silently
+        detail = str(exc) if isinstance(exc, HeadlessUnavailable) else f"{type(exc).__name__}: {exc}"
+        with _state_lock:
+            if _runtime.get("apk") == apk and _status.get("generation") == generation:
+                _status.update({"state": "failed", "detail": detail})
+        log.error("headless decompile failed: %s", detail)
+
+
+class HeadlessUnavailable(Exception):
+    """Headless fallback cannot proceed (no APK configured, jadx missing, decompile failed)."""
 
 
 def gui_required(endpoint: str) -> Dict[str, Any]:
@@ -146,41 +201,83 @@ def gui_required(endpoint: str) -> Dict[str, Any]:
     }
 
 
-def _decompile_locked() -> Dict[str, Any]:
-    """Synchronous decompile-or-reuse; called from a worker thread."""
-    apk = active_apk()
+def _has_cached_sources(out: Path) -> bool:
+    sources = out / "sources"
+    if (out / _CACHE_MARKER).is_file():
+        return True
+    # Legacy caches written before the completion marker existed.
+    return sources.is_dir() and any(sources.rglob("*.java"))
+
+
+def _decompile_for(apk: Optional[str], refresh: bool = False) -> Dict[str, Any]:
+    """Synchronous decompile-or-reuse for one APK; caller holds _decompile_lock."""
     if not apk:
         raise HeadlessUnavailable(
             "JADX-GUI is not running and no headless APK is set. "
             "Call the headless_set_apk tool with the target APK path "
             f"(or set {APK_ENV} as a static default)."
         )
-    if not Path(apk).is_file():
-        raise HeadlessUnavailable(f"{APK_ENV} points at a missing file: {apk}")
+    apk_path = Path(apk).expanduser()
+    if not apk_path.is_file():
+        raise HeadlessUnavailable(f"APK file not found: {apk}")
 
-    out = _cache_dir()
-    fresh = os.environ.get(REFRESH_ENV) == "1"
-    if fresh and out.exists():
-        shutil.rmtree(out, ignore_errors=True)
-    if not (_sources_dir().exists() and any(_sources_dir().rglob("*.java"))):
-        out.mkdir(parents=True, exist_ok=True)
-        jadx_bin = os.environ.get(BIN_ENV, "jadx")
-        cmd = [jadx_bin, "-d", str(out), "--no-imports", apk]
+    active = active_apk()
+    # _cache_dir() is monkeypatched by tests; use it for the active APK.
+    out = _cache_dir() if active == apk else _cache_dir_for(apk)
+    fresh = bool(refresh) or os.environ.get(REFRESH_ENV) == "1"
+    if not fresh and _has_cached_sources(out):
+        java_files = list((out / "sources").rglob("*.java")) if (out / "sources").is_dir() else []
+        return {
+            "apk": apk,
+            "cache_dir": str(out),
+            "classes": len(java_files),
+            "fresh": fresh,
+        }
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.parent / f".{out.name}.tmp-{os.getpid()}-{threading.get_ident()}"
+    if tmp.exists():
+        shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True, exist_ok=True)
+
+    jadx_bin = os.environ.get(BIN_ENV, "jadx")
+    cmd = [jadx_bin, "-d", str(tmp), "--no-imports", apk]
+    try:
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=1800,
+            )
         except FileNotFoundError as exc:
             raise HeadlessUnavailable(
                 f"jadx binary not found ('{jadx_bin}'). Install jadx or set {BIN_ENV}."
             ) from exc
         except subprocess.TimeoutExpired as exc:
             raise HeadlessUnavailable("headless jadx decompile timed out after 1800s") from exc
+        except OSError as exc:
+            raise HeadlessUnavailable(
+                f"failed to run jadx ('{jadx_bin}'): {type(exc).__name__}: {exc}"
+            ) from exc
         if proc.returncode != 0:
             raise HeadlessUnavailable(
                 f"headless jadx decompile failed (exit {proc.returncode}): "
                 f"{(proc.stderr or proc.stdout).strip()[:500]}"
             )
-        log.info("headless decompile complete: %s", out)
-    java_files = list(_sources_dir().rglob("*.java"))
+
+        (tmp / _CACHE_MARKER).write_text("ok\n", encoding="utf-8")
+        if out.exists():
+            shutil.rmtree(out, ignore_errors=True)
+        tmp.rename(out)
+    except Exception:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+
+    log.info("headless decompile complete: %s", out)
+    java_files = list((out / "sources").rglob("*.java")) if (out / "sources").is_dir() else []
     return {
         "apk": apk,
         "cache_dir": str(out),
@@ -189,29 +286,48 @@ def _decompile_locked() -> Dict[str, Any]:
     }
 
 
+def _decompile_locked() -> Dict[str, Any]:
+    """Synchronous decompile-or-reuse; called from a worker thread."""
+    apk = active_apk()
+    with _decompile_lock:
+        return _decompile_for(apk)
+
+
 def ensure_decompiled() -> Dict[str, Any]:
-    """Async-safe: run the (cached) decompile in a worker thread."""
+    """Run the (cached) decompile synchronously under the decompile lock."""
     return _decompile_locked()
+
+
+def _inside(base: Path, candidate: Path) -> bool:
+    try:
+        return candidate.resolve().is_relative_to(base.resolve())
+    except (OSError, ValueError):
+        return False
 
 
 def _class_path(class_name: str) -> Optional[Path]:
     """Resolve com.example.Foo (+ optional $Inner) to its .java file."""
+    if not class_name or "/" in class_name or "\\" in class_name:
+        return None
+    sources = _sources_dir()
+    base = sources.resolve()
     rel = class_name.replace(".", "/")
-    for candidate in (
-        _sources_dir() / f"{rel}.java",
-        _sources_dir() / f"{rel.replace('$', '/')}.java",
-    ):
-        if candidate.is_file():
-            return candidate
+    candidates = [
+        sources / f"{rel}.java",
+        sources / f"{rel.replace('$', '/')}.java",
+    ]
     if "$" in class_name:
-        outer = _sources_dir() / f"{class_name.split('$')[0].replace('.', '/')}.java"
-        if outer.is_file():
-            return outer  # inner class decompiled inline in the outer file
+        outer = class_name.split("$")[0]
+        candidates.append(sources / f"{outer.replace('.', '/')}.java")
+    for candidate in candidates:
+        if _inside(base, candidate) and candidate.resolve().is_file():
+            return candidate.resolve()
     return None
 
 
-def _all_java_files() -> list[Path]:
-    return sorted(_sources_dir().rglob("*.java")) if _sources_dir().exists() else []
+def _all_java_files() -> List[Path]:
+    sources = _sources_dir()
+    return sorted(sources.rglob("*.java")) if sources.is_dir() else []
 
 
 def _class_name_of(path: Path) -> str:
@@ -229,10 +345,58 @@ def _read_class(class_name: str) -> tuple[Path, str]:
     return path, path.read_text(encoding="utf-8", errors="replace")
 
 
+def _signed_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value if value not in (None, "") else default)
+    except (TypeError, ValueError):
+        return default
+
+
+def _page_params(params: Dict[str, Any]) -> tuple[int, int]:
+    offset = max(0, _signed_int(params.get("offset"), 0))
+    # The JVM plugin accepts both limit (current) and count (legacy); the
+    # Python tools send limit via PaginationUtils.
+    raw = params.get("limit")
+    if raw in (None, ""):
+        raw = params.get("count", 0)
+    limit = max(0, _signed_int(raw, 0))
+    return offset, limit
+
+
 def _slice_page(items: list, params: Dict[str, Any]) -> list:
-    offset = int(params.get("offset", 0) or 0)
-    count = int(params.get("count", 0) or 0)
-    return items[offset:] if count <= 0 else items[offset:offset + count]
+    offset, limit = _page_params(params)
+    return items[offset:] if limit <= 0 else items[offset:offset + limit]
+
+
+def _paged(items: list, params: Dict[str, Any], data_type: str, items_key: str) -> Dict[str, Any]:
+    """Build a plugin-compatible paginated response."""
+    offset, limit = _page_params(params)
+    page = items[offset:] if limit <= 0 else items[offset:offset + limit]
+    total = len(items)
+    effective_limit = limit if limit > 0 else max(len(page), 0)
+    has_more = offset + len(page) < total
+    pagination: Dict[str, Any] = {
+        "total": total,
+        "offset": offset,
+        "limit": effective_limit,
+        "count": len(page),
+        "has_more": has_more,
+    }
+    if has_more:
+        pagination["next_offset"] = offset + len(page)
+    if offset > 0:
+        pagination["prev_offset"] = max(0, offset - (effective_limit or len(page)))
+    if effective_limit > 0:
+        pagination["current_page"] = (offset // effective_limit) + 1
+        pagination["total_pages"] = (total + effective_limit - 1) // effective_limit
+        pagination["page_size"] = effective_limit
+    return {
+        "type": data_type,
+        items_key: page,
+        "total": total,
+        "requested_count": limit,
+        "pagination": pagination,
+    }
 
 
 # ── Java-source parsing (best-effort, text-based) ─────────────────────────
@@ -246,9 +410,10 @@ _FIELD_RX = re.compile(
     r"^\s*(?:public|protected|private|static|final|transient|volatile)"
     r"[^\n()=;{]*\s+\w+\s*(?:=[^;\n]*)?;"
 )
+_FIELD_NAME_RX = re.compile(r"([A-Za-z_$][\w$]*)\s*(?:\[\s*\]\s*)*(?:=|;)")
 
 
-def _parse_methods(source: str) -> list[Dict[str, Any]]:
+def _parse_methods(source: str) -> List[Dict[str, Any]]:
     out = []
     for i, line in enumerate(source.splitlines()):
         m = _METHOD_RX.match(line)
@@ -261,13 +426,18 @@ def _parse_methods(source: str) -> list[Dict[str, Any]]:
     return out
 
 
-def _parse_fields(source: str) -> list[Dict[str, Any]]:
+def _parse_fields(source: str) -> List[Dict[str, Any]]:
     out = []
     for i, line in enumerate(source.splitlines()):
         if _METHOD_RX.match(line):
             continue  # a declaration line with a { is a method, not a field
         if _FIELD_RX.match(line) and "(" not in line:
-            out.append({"declaration": line.strip(), "line": i + 1})
+            names = _FIELD_NAME_RX.findall(line)
+            out.append({
+                "declaration": line.strip(),
+                "name": names[-1] if names else "",
+                "line": i + 1,
+            })
     return out
 
 
@@ -277,12 +447,13 @@ def _extract_method_source(source: str, method_name: str) -> Optional[str]:
     Declaration lines (per _METHOD_RX) are preferred so a call site inside
     another method does not shadow the real declaration.
     """
+    base_name = method_name.split("(", 1)[0]
     lines = source.splitlines()
     candidates = [i for i, line in enumerate(lines)
-                  if (m := _METHOD_RX.match(line)) and m.group("name") == method_name]
+                  if (m := _METHOD_RX.match(line)) and m.group("name") == base_name]
     if not candidates:
         candidates = [i for i, line in enumerate(lines)
-                      if re.search(rf"\b{re.escape(method_name)}\s*\(", line)]
+                      if re.search(rf"\b{re.escape(base_name)}\s*\(", line)]
     for i in candidates:
         depth = 0
         started = False
@@ -314,15 +485,19 @@ def _h_class_source(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, A
 
 
 def _h_all_classes(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
-    names = [_class_name_of(p) for p in _all_java_files()]
-    return {"classes": _slice_page(sorted(names), params), "total": len(names)}
+    names = sorted(_class_name_of(p) for p in _all_java_files())
+    return _paged(names, params, "class-list", "classes")
 
 
 def _h_methods_of_class(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
     class_name = params.get("class_name", "")
     _, source = _read_class(class_name)
     methods = _parse_methods(source)
+    lines = []
+    for method in methods:
+        lines.append(f"{method['signature']} {class_name}.{method['name']}")
     return {
+        "response": "\n".join(lines),
         "class_name": class_name,
         "methods": methods,
         "total": len(methods),
@@ -335,6 +510,7 @@ def _h_fields_of_class(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str
     _, source = _read_class(class_name)
     fields = _parse_fields(source)
     return {
+        "response": "\n".join(f["declaration"] for f in fields),
         "class_name": class_name,
         "fields": fields,
         "total": len(fields),
@@ -354,18 +530,20 @@ def _h_method_by_name(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str,
         }
     return {
         "class_name": class_name,
-        "method_name": method_name,
-        "source": code,
+        "method_name": method_name.split("(", 1)[0],
+        "decl": "",
+        "code": code,
         "note": "brace-matched extraction from the decompiled Java source",
     }
 
 
-def _grep_sources(pattern: str) -> list[Dict[str, Any]]:
+def _grep_sources(pattern: str) -> List[Dict[str, Any]]:
     rx = re.compile(re.escape(pattern), re.IGNORECASE)
     matches = []
     for path in _all_java_files():
         try:
-            for i, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for i, line in enumerate(text.splitlines(), 1):
                 if rx.search(line):
                     matches.append({
                         "class_name": _class_name_of(path),
@@ -382,6 +560,8 @@ def _grep_sources(pattern: str) -> list[Dict[str, Any]]:
 
 def _h_search_method(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
     name = params.get("method_name", "")
+    if not name:
+        return {"error": "Missing 'method_name' parameter.", "headless": True}
     seen: set = set()
     matches = []
     for m in _grep_sources(name):
@@ -389,7 +569,9 @@ def _h_search_method(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, 
             continue
         seen.add(m["class_name"])
         matches.append({"class_name": m["class_name"], "first_seen": m["snippet"], "file": m["file"]})
+    classes = [m["class_name"] for m in matches]
     return {
+        "response": "\n".join(classes),
         "method_name": name,
         "matches": matches,
         "total": len(matches),
@@ -399,109 +581,191 @@ def _h_search_method(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, 
 
 def _h_search_classes(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
     term = params.get("search_term", "")
-    package = params.get("package", "")
-    scopes = {s.strip() for s in (params.get("search_in", "code") or "code").split(",")}
+    if not term:
+        return {"error": "Missing 'search_term' parameter.", "headless": True}
+    package = params.get("package", "") or ""
+    scopes = {s.strip().lower() for s in (params.get("search_in", "code") or "code").split(",") if s.strip()}
+    needle = term.lower()
     classes = []
     for path in _all_java_files():
         cname = _class_name_of(path)
-        if package and not cname.startswith(package):
+        if package and cname != package and not cname.startswith(package + "."):
             continue
         try:
             source = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
         hit = None
-        if "class" in scopes and term.lower() in cname.lower():
+        if "class" in scopes and needle in cname.lower():
             hit = {"class_name": cname, "scope": "class", "snippet": cname}
-        elif "code" in scopes and term.lower() in source.lower():
+        elif "code" in scopes and needle in source.lower():
             for i, line in enumerate(source.splitlines(), 1):
-                if term.lower() in line.lower():
+                if needle in line.lower():
                     hit = {"class_name": cname, "scope": "code", "line": i, "snippet": line.strip()[:240]}
                     break
-        elif "method" in scopes and term.lower() in {m["name"].lower() for m in _parse_methods(source)}:
+        elif "method" in scopes and needle in {m["name"].lower() for m in _parse_methods(source)}:
             hit = {"class_name": cname, "scope": "method", "snippet": f"method named '{term}'"}
-        elif "field" in scopes and term.lower() in {f["declaration"].split()[-1].lstrip("*").rstrip(";").lower()
-                                                     for f in _parse_fields(source)}:
-            hit = {"class_name": cname, "scope": "field", "snippet": f"field mentioning '{term}'"}
+        elif "field" in scopes and needle in {f["name"].lower() for f in _parse_fields(source) if f["name"]}:
+            hit = {"class_name": cname, "scope": "field", "snippet": f"field named '{term}'"}
         if hit:
             classes.append(hit)
             if len(classes) >= MAX_GREP_MATCHES:
                 break
-    return {"classes": _slice_page(classes, params), "total": len(classes), "headless_note": "text-based"}
+    result = _paged(classes, params, "class-list", "classes")
+    result["headless_note"] = "text-based"
+    return result
 
 
 def _h_xrefs(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
     # text-based approximation: grep the symbol across sources
     symbol = (params.get("method_name") or params.get("field_name")
               or params.get("class_name") or "")
+    if not symbol:
+        return {"error": "Missing target class/method/field parameter.", "headless": True}
     simple = symbol.split(".")[-1].split("$")[-1]
-    refs = [
-        m for m in _grep_sources(simple)
-        if m["class_name"] != params.get("class_name") or m["line"]
-    ]
-    refs = [r for r in refs if not (r["class_name"] == params.get("class_name", "")
-                                    and re.search(rf"\b{re.escape(simple)}\b", r["snippet"])
-                                    and "(" in r["snippet"] and params.get("method_name"))]
-    return {
-        "references": _slice_page(refs, params),
-        "total": len(refs),
-        "note": "text-based xrefs over the headless decompile (approximate — no call-graph)",
-    }
+    target_class = params.get("class_name", "")
+    target_method = params.get("method_name", "")
+    target_field = params.get("field_name", "")
+    refs = []
+    for m in _grep_sources(simple):
+        # Skip the declaration line in the target class itself.
+        if m["class_name"] == target_class:
+            snippet = m["snippet"]
+            if target_method and re.match(
+                rf".*\b{re.escape(target_method.split('(', 1)[0])}\s*\(", snippet
+            ):
+                continue
+            if target_field and re.search(rf"\b{re.escape(target_field)}\b\s*(?:=|;)", snippet):
+                continue
+        refs.append({
+            "class": m["class_name"],
+            "method": "",
+            "class_name": m["class_name"],
+            "file": m["file"],
+            "line": m["line"],
+            "snippet": m["snippet"],
+        })
+    result = _paged(refs, params, "xrefs", "references")
+    result["note"] = "text-based xrefs over the headless decompile (approximate — no call-graph)"
+    return result
 
 
-def _h_manifest(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
-    path = _resources_dir() / "AndroidManifest.xml"
+def _manifest_path() -> Path:
+    return _resources_dir() / "AndroidManifest.xml"
+
+
+def _manifest_text() -> str:
+    path = _manifest_path()
     if not path.is_file():
         raise HeadlessUnavailable(
             "AndroidManifest.xml not in the decompile resources — jadx runs with "
             "--no-res? Re-run with JADX_MCP_HEADLESS_REFRESH=1."
         )
-    return {"content": path.read_text(encoding="utf-8", errors="replace"), "headless": True}
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def _manifest_package(text: str) -> str:
+    try:
+        root = ET.fromstring(text)
+        pkg = root.attrib.get("package", "")
+        if pkg:
+            return pkg
+    except ET.ParseError:
+        pass
+    m = re.search(r'<manifest[^>]*package="([^"]+)"', text)
+    return m.group(1) if m else ""
+
+
+def _h_manifest(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
+    content = _manifest_text()
+    return {
+        "name": "AndroidManifest.xml",
+        "type": "manifest/xml",
+        "content": content,
+        "headless": True,
+    }
 
 
 def _h_strings(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
-    strings = []
-    values_dir = _resources_dir() / "res"
-    for path in sorted(values_dir.glob("values*/strings.xml")) if values_dir.exists() else []:
+    entries = []
+    res_dir = _resources_dir() / "res"
+    for path in sorted(res_dir.glob("values*/strings.xml")) if res_dir.is_dir() else []:
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        for m in re.finditer(r'<string name="([^"]+)"[^>]*>(.*?)</string>', text, re.S):
-            strings.append({"file": str(path), "name": m.group(1), "value": m.group(2).strip()})
-    return {"strings": _slice_page(strings, params), "total": len(strings)}
+        entries.append({
+            "file": path.relative_to(_resources_dir()).as_posix(),
+            "content": text,
+        })
+    result = _paged(entries, params, "resource/strings-xml", "strings")
+    result["headless"] = True
+    return result
+
+
+def _h_list_all_resource_files(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
+    resources = _resources_dir()
+    files: List[str] = []
+    if resources.is_dir():
+        for path in sorted(resources.rglob("*")):
+            if path.is_file():
+                files.append(path.relative_to(resources).as_posix())
+    result = _paged(files, params, "application-resources", "files")
+    result["headless"] = True
+    return result
 
 
 def _h_resource_file(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
     name = params.get("file_name", "")
-    path = (_resources_dir() / name).resolve()
-    if not str(path).startswith(str(_resources_dir().resolve())):
+    base = _resources_dir()
+    path = base / name
+    if not name or not _inside(base, path):
         return {"error": "path traversal refused", "headless": True}
+    path = path.resolve()
     if not path.is_file():
         return {"error": f"resource '{name}' not found in the decompile", "headless": True}
     try:
         content = path.read_text(encoding="utf-8")
-        binary = False
+        file_type = "resource/text"
     except UnicodeDecodeError:
         content = path.read_bytes().decode("utf-8", errors="replace")
-        binary = True
-    return {
+        file_type = "resource/binary"
+    file_info: Dict[str, Any] = {
         "file_name": name,
         "content": content,
-        "binary": binary,
-        "note": "binary resources are decoded with replacement characters",
     }
+    if file_type == "resource/binary":
+        file_info["note"] = "binary resources are decoded with replacement characters"
+    return {
+        "type": file_type,
+        "file": file_info,
+        "headless": True,
+    }
+
+
+_LIBRARY_PREFIXES = (
+    "androidx.", "android.support.", "com.google.", "com.android.",
+    "kotlin.", "kotlinx.", "okhttp3.", "okio.", "retrofit2.",
+    "com.squareup.", "io.reactivex.", "rx.", "dagger.",
+    "com.facebook.", "com.amazonaws.", "org.apache.", "org.json.",
+    "com.fasterxml.", "org.slf4j.", "javax.", "junit.",
+    "io.netty.", "com.bumptech.glide.", "org.greenrobot.",
+    "com.airbnb.", "io.realm.", "bolts.", "butterknife.",
+)
+
+
+def _is_likely_library(package: str) -> bool:
+    return any(package.startswith(prefix) for prefix in _LIBRARY_PREFIXES)
 
 
 def _h_package_tree(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
     counts: Dict[str, int] = {}
     for path in _all_java_files():
         parts = path.relative_to(_sources_dir()).parts[:-1]
-        pkg = ".".join(parts)
+        pkg = ".".join(parts) if parts else "(default)"
         counts[pkg] = counts.get(pkg, 0) + 1
     packages = [
-        {"name": pkg, "class_count": n, "is_likely_library": pkg.split(".")[0] in
-         {"android", "androidx", "kotlin", "kotlinx", "com.google", "org.jetbrains", "org.apache", "io.reactivex"}}
+        {"name": pkg, "class_count": n, "is_likely_library": _is_likely_library(pkg)}
         for pkg, n in sorted(counts.items(), key=lambda kv: -kv[1])
     ]
     return {
@@ -511,45 +775,110 @@ def _h_package_tree(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, A
     }
 
 
+def _main_package() -> str:
+    try:
+        text = _manifest_text()
+    except HeadlessUnavailable:
+        return ""
+    return _manifest_package(text)
+
+
+def _main_app_class_names() -> List[str]:
+    pkg = _main_package()
+    if not pkg:
+        return []
+    return sorted(
+        c for c in (_class_name_of(p) for p in _all_java_files())
+        if c == pkg or c.startswith(pkg + ".")
+    )
+
+
 def _h_main_app_classes_names(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
-    manifest = (_resources_dir() / "AndroidManifest.xml")
-    pkg = ""
-    if manifest.is_file():
-        m = re.search(r'<manifest[^>]*package="([^"]+)"', manifest.read_text(encoding="utf-8", errors="replace"))
-        pkg = m.group(1) if m else ""
-    names = sorted(c for c in (_class_name_of(p) for p in _all_java_files()) if pkg and c.startswith(pkg + "."))
-    return {"package": pkg, "classes": names, "total": len(names)}
+    pkg = _main_package()
+    names = _main_app_class_names()
+    return {
+        "package": pkg,
+        "classes": [{"name": name} for name in names],
+        "total": len(names),
+    }
 
 
 def _h_main_app_classes_code(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
-    names = _h_main_app_classes_names({}, info)["classes"]
     items = []
-    for cname in names:
+    for cname in _main_app_class_names():
         try:
             _, source = _read_class(cname)
         except HeadlessUnavailable:
             continue
-        items.append({"class_name": cname, "source": source})
-    return {"classes": _slice_page(items, params), "total": len(items)}
+        items.append({"name": cname, "type": "code/java", "content": source})
+    return _paged(items, params, "application-classes", "classes")
+
+
+def _android_attr(element: ET.Element, name: str) -> str:
+    return element.attrib.get(ANDROID_NS + name) or element.attrib.get(name) or ""
+
+
+def _resolve_component_name(name: str, package: str) -> str:
+    if not name:
+        return ""
+    if name.startswith("."):
+        return f"{package}{name}" if package else name.lstrip(".")
+    if "." not in name:
+        return f"{package}.{name}" if package else name
+    return name
 
 
 def _h_main_activity(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
-    manifest_path = _resources_dir() / "AndroidManifest.xml"
-    if not manifest_path.is_file():
-        raise HeadlessUnavailable("AndroidManifest.xml not in the decompile resources")
-    text = manifest_path.read_text(encoding="utf-8", errors="replace")
-    m = re.search(
-        r'<activity[^>]*android:name="([^"]+)"[^>]*>(?:(?!</activity>).)*?'
-        r'<action\s+android:name="android\.intent\.action\.MAIN"',
-        text, re.S)
-    if not m:
+    text = _manifest_text()
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as exc:
+        raise HeadlessUnavailable(f"AndroidManifest.xml parse failed: {exc}") from exc
+    package = root.attrib.get("package", "") or _manifest_package(text)
+    launcher = None
+    fallback = None
+    for elem in root.iter():
+        tag = elem.tag.split("}")[-1] if isinstance(elem.tag, str) else ""
+        if tag not in ("activity", "activity-alias"):
+            continue
+        name = _android_attr(elem, "name")
+        target = _android_attr(elem, "targetActivity") if tag == "activity-alias" else ""
+        cname = _resolve_component_name(target or name, package)
+        if not cname:
+            continue
+        has_main = False
+        has_launcher = False
+        for child in elem:
+            if not isinstance(child.tag, str) or child.tag.split("}")[-1] != "intent-filter":
+                continue
+            actions = {
+                _android_attr(node, "name")
+                for node in child
+                if isinstance(node.tag, str) and node.tag.split("}")[-1] == "action"
+            }
+            categories = {
+                _android_attr(node, "name")
+                for node in child
+                if isinstance(node.tag, str) and node.tag.split("}")[-1] == "category"
+            }
+            if "android.intent.action.MAIN" in actions:
+                has_main = True
+                if "android.intent.category.LAUNCHER" in categories:
+                    has_launcher = True
+        if has_main and has_launcher and launcher is None:
+            launcher = cname
+        if has_main and fallback is None:
+            fallback = cname
+    cname = launcher or fallback
+    if not cname:
         return {"error": "no MAIN/LAUNCHER activity found in the manifest", "headless": True}
-    cname = m.group(1).lstrip(".")
-    if "." not in cname:
-        pkg_m = re.search(r'<manifest[^>]*package="([^"]+)"', text)
-        cname = f"{pkg_m.group(1)}.{cname}" if pkg_m else cname
     _, source = _read_class(cname)
-    return {"class_name": cname, "source": source, "headless": True}
+    return {
+        "name": cname,
+        "type": "code/java",
+        "content": source,
+        "headless": True,
+    }
 
 
 def _h_cache_stats(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
@@ -564,10 +893,11 @@ def _h_cache_stats(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, An
     }
 
 
-def _h_clear_cache(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
-    if _cache_dir().exists():
-        shutil.rmtree(_cache_dir(), ignore_errors=True)
-    return {"status": "ok", "headless": True, "note": "headless decompile cache cleared"}
+def _h_cache_clear(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
+    cache = _cache_dir()
+    if cache.exists():
+        shutil.rmtree(cache, ignore_errors=True)
+    return {"status": "cleared", "headless": True, "note": "headless decompile cache cleared"}
 
 
 _GET_HANDLERS = {
@@ -583,38 +913,53 @@ _GET_HANDLERS = {
     "xrefs-to-field": _h_xrefs,
     "manifest": _h_manifest,
     "strings": _h_strings,
+    "list-all-resource-files-names": _h_list_all_resource_files,
     "get-resource-file": _h_resource_file,
     "package-tree": _h_package_tree,
     "main-application-classes-names": _h_main_app_classes_names,
     "main-application-classes-code": _h_main_app_classes_code,
     "main-activity": _h_main_activity,
     "cache-stats": _h_cache_stats,
-    "clear-cache": _h_clear_cache,  # POST; the one mutating endpoint headless can serve
 }
+
+_POST_HANDLERS = {
+    "cache-clear": _h_cache_clear,
+}
+# Kept as aliases for callers/tests that used the old spelling.
+_POST_HANDLERS["clear-cache"] = _h_cache_clear
+_GET_HANDLERS.setdefault("clear-cache", _h_cache_clear)
 
 
 def _handle_sync(endpoint: str, params: Dict[str, Any], post: bool) -> Dict[str, Any]:
     """Worker-thread body for handle_get / handle_post."""
-    if endpoint in GUI_REQUIRED_ENDPOINTS or (post and endpoint != "clear-cache"):
+    if endpoint in GUI_REQUIRED_ENDPOINTS:
         return gui_required(endpoint)
+    handlers = _POST_HANDLERS if post else _GET_HANDLERS
+    if post and endpoint not in _POST_HANDLERS:
+        return gui_required(endpoint)
+
+    with _state_lock:
+        active = _runtime.get("apk") or os.environ.get(APK_ENV) or None
+        runtime_active = bool(_runtime.get("apk")) and active == _runtime.get("apk")
+        status = dict(_status)
     # runtime APK lifecycle: report honestly while the background decompile runs
-    if _runtime["apk"] and _status["apk"] == _runtime["apk"]:
-        if _status["state"] == "decompiling":
+    if runtime_active and status.get("apk") == active:
+        if status.get("state") == "decompiling":
             return {
                 "error": "headless decompilation is still in progress — "
                          "check the jadx_mode tool and retry shortly.",
                 "headless": True,
             }
-        if _status["state"] == "failed":
+        if status.get("state") == "failed":
             return {
-                "error": f"{_status['detail']} (call headless_set_apk again to retry)",
+                "error": f"{status.get('detail', '')} (call headless_set_apk again to retry)",
                 "headless": True,
             }
     try:
         info = _decompile_locked()
     except HeadlessUnavailable as exc:
         return {"error": str(exc), "headless": True}
-    handler = _GET_HANDLERS.get(endpoint)
+    handler = handlers.get(endpoint)
     if handler is None:
         return gui_required(endpoint)
     try:
@@ -627,20 +972,24 @@ def _handle_sync(endpoint: str, params: Dict[str, Any], post: bool) -> Dict[str,
 
 
 async def handle_get(endpoint: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    last_mode.update({"mode": "headless", "detail": f"served '{endpoint}' from the headless decompile"})
+    record_mode("headless", f"served '{endpoint}' from the headless decompile")
     return await asyncio.to_thread(_handle_sync, endpoint, params or {}, False)
 
 
 async def handle_post(endpoint: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    last_mode.update({"mode": "headless", "detail": f"POST '{endpoint}'"})
+    record_mode("headless", f"POST '{endpoint}'")
     return await asyncio.to_thread(_handle_sync, endpoint, params or {}, True)
 
 
 def mode_report() -> Dict[str, Any]:
-    report = dict(last_mode)
-    report["configured"] = bool(active_apk())
-    report["apk"] = active_apk() or ""
-    report["runtime_override"] = _runtime["apk"] or ""
-    report["state"] = _status["state"]
-    report["cache_dir"] = str(_cache_dir())
-    return report
+    with _state_lock:
+        report = dict(last_mode)
+        active = active_apk()
+        report["configured"] = bool(active)
+        report["apk"] = active or ""
+        report["runtime_override"] = _runtime["apk"] or ""
+        report["state"] = _status["state"]
+        report["cache_dir"] = str(_cache_dir())
+        if _status["state"] == "failed":
+            report["detail"] = _status.get("detail", "")
+        return report

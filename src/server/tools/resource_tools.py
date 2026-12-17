@@ -68,7 +68,15 @@ async def get_manifest_component(component_type: str, only_exported: bool = Fals
                     component_xml_list.append(component_xml)
                     continue
                 exported_attr = component_elem.attrib.get("{http://schemas.android.com/apk/res/android}exported", "").lower()
-                is_exported = exported_attr != "false" and len(component_elem.findall(".//intent-filter")) > 0
+                has_intent_filter = len(component_elem.findall(".//intent-filter")) > 0
+                if exported_attr == "true":
+                    is_exported = True
+                elif exported_attr == "false":
+                    is_exported = False
+                else:
+                    # Android's implicit default: exported when the component
+                    # declares an intent filter.
+                    is_exported = has_intent_filter
                 if is_exported:
                     component_xml_list.append(component_xml)
         return {
