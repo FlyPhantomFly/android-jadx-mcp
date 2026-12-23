@@ -59,8 +59,8 @@ async def names():
     async with Client(j.mcp) as c:
         return {t.name for t in await c.list_tools()}
 real = asyncio.run(names())
-text = pathlib.Path("README.md").read_text().split("## Current MCP Tools")[1].split("\n---")[0]
-doc = set(re.findall(r"^- `(\w+)", text, re.M))
+text = pathlib.Path("README.md").read_text().split("## The tool set")[1].split("\n## ")[0]
+doc = set(re.findall(r"`(\w+)`", text))
 print("undocumented:", sorted(real - doc), "stale:", sorted(doc - real))
 PY
 ```

@@ -1,558 +1,177 @@
-<div align="center">
-
 # android-jadx-mcp
 
-An independently maintained fork of [zinja-coder/jadx-mcp-server](https://github.com/zinja-coder/jadx-mcp-server), based on v6.5.0.
-It adds a headless mode that works without JADX-GUI. For live GUI features it still uses the upstream [jadx-ai-mcp](https://github.com/zinja-coder/jadx-ai-mcp) plugin.
+[![tests](https://img.shields.io/github/actions/workflow/status/FlyPhantomFly/android-jadx-mcp/wheel-build.yml?branch=main&style=flat-square&label=tests&color=10b981)](https://github.com/FlyPhantomFly/android-jadx-mcp/actions) [![python](https://img.shields.io/badge/python-3.10%2B-0e7490?style=flat-square&logo=python&logoColor=white)](https://www.python.org/) [![based on](https://img.shields.io/badge/based%20on-jadx--mcp--server%20v6.5.0-0e7490?style=flat-square)](https://github.com/zinja-coder/jadx-mcp-server) [![license](https://img.shields.io/badge/license-Apache%202.0-10b981?style=flat-square)](LICENSE)
 
-⚡ Fully automated MCP server built to communicate with JADX-AI-MCP Plugin to analyze Android APKs using LLMs like Claude — uncover vulnerabilities, parse manifests, and reverse engineer effortlessly.
+android-jadx-mcp is an MCP server that lets an AI assistant read decompiled Android apps through [jadx](https://github.com/skylot/jadx). Give it an APK and ask in plain language: *where does this app start, what does this class do, and who calls it?*
 
-![GitHub contributors JADX-AI-MCP](https://img.shields.io/github/contributors/zinja-coder/jadx-ai-mcp)
-![GitHub contributors JADX-MCP-SERVER](https://img.shields.io/github/contributors/zinja-coder/jadx-mcp-server)
-![GitHub all releases](https://img.shields.io/github/downloads/zinja-coder/jadx-ai-mcp/total)
-![GitHub release (latest by SemVer)](https://img.shields.io/github/downloads/zinja-coder/jadx-ai-mcp/latest/total)
-![Latest release](https://img.shields.io/github/release/zinja-coder/jadx-ai-mcp.svg)
-![Java 11+](https://img.shields.io/badge/Java-11%2B-blue)
-![Python 3.10+](https://img.shields.io/badge/python-3%2E10%2B-blue)
-[![License](http://img.shields.io/:license-apache-blue.svg)](http://www.apache.org/licenses/LICENSE-2.0.html)
+There are **36 tools**. With JADX-GUI open, the assistant works in your live project and can rename things and leave comments. With it closed, 23 of the tools can work from the jadx command line instead, though [many real apps don't load that way yet](#headless-mode).
 
-#### ⭐ Contributors
+This is a fork of [zinja-coder/jadx-mcp-server](https://github.com/zinja-coder/jadx-mcp-server), maintained separately.
 
-Thanks to these wonderful people for their contributions ⭐
-<table>
-  <tr align="center">
-      <td>
-      <a href="https://github.com/ljt270864457">
-        <img src="https://avatars.githubusercontent.com/u/8609890?v=4" width="30px;" alt=""/>
-        <br /><sub><b>ljt270864457</b></sub>
-      </a>
-    </td>
-    <td>
-      <a href="https://github.com/badmonkey7">
-        <img src="https://avatars.githubusercontent.com/u/41368882?v=4" width="30px;" alt=""/>
-        <br /><sub><b>badmonkey7</b></sub>
-      </a>
-    </td>
-    <td>
-      <a href="https://github.com/p0px">
-        <img src="https://avatars.githubusercontent.com/u/161268024?v=4" width="30px;" alt=""/>
-        <br /><sub><b>p0px</b></sub>
-      </a>
-    </td>
-    <td>
-      <a href="https://github.com/bx33661">
-        <img src="https://avatars.githubusercontent.com/u/138348615?v=4" width="30px;" alt=""/>
-        <br /><sub><b>bx33661</b></sub>
-      </a>
-    </td>
-    <td>
-      <a href="https://github.com/Haicaji">
-        <img src="https://avatars.githubusercontent.com/u/132796021?v=4" width="30px;" alt=""/>
-        <br /><sub><b>Haicaji</b></sub>
-      </a>
-    </td>
-    <td>
-      <a href="https://github.com/mostafaNazari702">
-        <img src="https://avatars.githubusercontent.com/u/93077724?v=4" width="30px;" alt=""/>
-        <br /><sub><b>Mostafa Nazari</b></sub>
-      </a>
-    </td>
-    <td>
-      <a href="https://github.com/ChineseAStar">
-        <img src="https://avatars.githubusercontent.com/u/24355243?v=4" width="30px;" alt=""/>
-        <br /><sub><b>ChineseAStar</b></sub>
-      </a>
-    </td>
-    <td>
-      <a href="https://github.com/cyal1r">
-        <img src="https://avatars.githubusercontent.com/u/33282478?v=4" width="30px;" alt=""/>
-        <br /><sub><b>cyal1</b></sub>
-      </a>
-    </td>
-       <td>
-      <a href="https://github.com/tiann">
-        <img src="https://avatars.githubusercontent.com/u/4233744?v=4" width="30px;" alt=""/>
-        <br /><sub><b>tainn</b></sub>
-      </a>
-    </td>
-    <td>
-      <a href="https://github.com/ZERO-A-ONE">
-        <img src="https://avatars.githubusercontent.com/u/18625356?v=4" width="30px;" alt=""/>
-        <br /><sub><b>ZERO-A-ONE</b></sub>
-      </a>
-    </td>
-    <td>
-      <a href="https://github.com/neoz">
-        <img src="https://avatars.githubusercontent.com/u/360582?v=4" width="30px;" alt=""/>
-        <br /><sub><b>neoz</b></sub>
-      </a>
-    </td>
-    <td>
-      <a href="https://github.com/SamadiPour">
-        <img src="https://avatars.githubusercontent.com/u/24422125?v=4" width="30px;" alt=""/>
-        <br /><sub><b>SamadiPour</b></sub>
-      </a>
-    </td>
-    <td>
-      <a href="https://github.com/wuseluosi">
-        <img src="https://avatars.githubusercontent.com/u/192840340?v=4" width="30px;" alt=""/>
-        <br /><sub><b>wuseluosi</b></sub>
-      </a>
-    </td>
-    <td>
-      <a href="https://github.com/CainYzb">
-        <img src="https://avatars.githubusercontent.com/u/50669073?v=4" width="30px;" alt=""/>
-        <br /><sub><b>CainYzb</b></sub>
-      </a>
-    </td>
-    <td>
-      <a href="https://github.com/tbodt">
-        <img src="https://avatars.githubusercontent.com/u/5678977?v=4" width="30px;" alt=""/>
-        <br /><sub><b>tbodt</b></sub>
-      </a>
-    </td>
-    <td>
-      <a href="https://github.com/LilNick0101">
-        <img src="https://avatars.githubusercontent.com/u/100995805?v=4" width="30px;" alt=""/>
-        <br /><sub><b>LilNick0101</b></sub>
-      </a>
-    </td>
-    <td>
-      <a href="https://github.com/lwsinclair">
-        <img src="https://avatars.githubusercontent.com/u/2829939?v=4" width="30px;" alt=""/>
-        <br /><sub><b>lwsinclair</b></sub>
-      </a>
-    </td>
-  </tr>
-  <tr align="center">
-    <td>
-      <a href="https://github.com/LYC-Android">
-        <img src="https://avatars.githubusercontent.com/u/18358825?v=4" width="30px;" alt=""/>
-        <br /><sub><b>LYC-Android</b></sub>
-      </a>
-    </td>
-    <td>
-      <a href="https://github.com/zbhello">
-        <img src="https://avatars.githubusercontent.com/u/122980705?v=4" width="30px;" alt=""/>
-        <br /><sub><b>zbhello</b></sub>
-      </a>
-    </td>
-    <td>
-      <a href="https://github.com/1yearning1">
-        <img src="https://avatars.githubusercontent.com/u/297883149?v=4" width="30px;" alt=""/>
-        <br /><sub><b>1yearning1</b></sub>
-      </a>
-    </td>
-    <td>
-      <a href="https://github.com/mhsjzsq">
-        <img src="https://avatars.githubusercontent.com/u/116739454?v=4" width="30px;" alt=""/>
-        <br /><sub><b>mhsjzsq</b></sub>
-      </a>
-    </td>
-    <td>
-      <a href="https://github.com/darkblack1234">
-        <img src="https://avatars.githubusercontent.com/u/139411545?v=4" width="30px;" alt=""/>
-        <br /><sub><b>darkblack1234</b></sub>
-      </a>
-    </td>
-    <td>
-      <a href="https://github.com/Merrg1n">
-        <img src="https://avatars.githubusercontent.com/u/22628584?v=4" width="30px;" alt=""/>
-        <br /><sub><b>Merrg1n</b></sub>
-      </a>
-    </td>
-  </tr>
-</table>
+[What's different](#whats-different-from-upstream) · [Install](#install) · [Connect it](#connect-it) · [A first session](#a-first-session) · [The tool set](#the-tool-set) · [Headless mode](#headless-mode) · [Settings](#settings) · [Staying safe](#staying-safe) · [Companion servers](#companion-servers)
 
-</div>
-<!-- Still in early stage of development — expect bugs, crashes, and logical errors.-->
+## What's different from upstream
 
-<!-- MCP (Model Context Protocol) server that connects to a custom plugin of [JADX](https://github.com/skylot/jadx) called [JADX-AI-MCP](https://github.com/zinja-coder/jadx-ai-mcp) and provides reverse engineering capabilities directly to local LLMs like Claude Desktop.-->
+The fork starts from upstream v6.5.0. I needed it to work without a GUI open, and the pull request for that sat unanswered, so development moved here.
 
-<div align="center">
-    <img alt="banner" height="480px" width="620px" src="static/image.png">
-</div>
+| | Upstream v6.5.0 | This fork |
+| --- | --- | --- |
+| JADX-GUI closed | every tool returns a connection error | 23 tools can run from a headless decompile ([with limits](#headless-mode)) |
+| Choosing an APK | open it in the GUI | `headless_set_apk`, or open it in the GUI |
+| Seeing which backend is in use | not available | `jadx_mode` |
+| Listing with `count=0` ("all") | stops at 100 items | returns everything, as documented |
+| `get_manifest_component` with `only_exported` | skips components marked `exported="true"` that have no intent filter | includes them |
+| Tool list in the README | 7 tools missing, 3 under the wrong name | matches the server |
+| Agent skills | none | one for using the server, one for working on it |
 
-#### Download now: https://github.com/zinja-coder/jadx-ai-mcp/releases
+Everything else behaves as it does upstream, with the same tool names and arguments. The GUI side still uses upstream's [jadx-ai-mcp](https://github.com/zinja-coder/jadx-ai-mcp) plugin, which is not forked.
 
----
-
-## 🤖 What is JADX-MCP-SERVER?
-
-**JADX MCP Server** is a standalone Python server that interacts with a modified version of `jadx-gui` (see: [jadx-ai-mcp](https://github.com/zinja-coder/jadx-ai-mcp)) via MCP (Model Context Protocol). It lets LLMs communicate with the decompiled Android app context live.
-
-### 🪫 Headless fallback (no GUI needed)
-
-When the JADX-GUI plugin is unreachable (port 8650 refused), the server **automatically falls back to a headless backend** instead of erroring on every call. No per-APK configuration is required — point it at any APK from the conversation with the `headless_set_apk` tool:
-
-```
-assistant: headless_set_apk("/path/to/any-target.apk")   # starts the decompile in the background
-assistant: jadx_mode()                                    # idle → decompiling → ready | failed
-assistant: get_all_classes / get_class_source / ...       # served from the decompiled tree
-```
-
-The decompile runs once with the headless jadx CLI into `~/.cache/jadx-mcp-headless/<apk-stem>-<hash>/` (the hash covers the resolved path, size and mtime so same-named APKs never collide) and is reused across sessions; tools called mid-decompile report "in progress" honestly, and a failed decompile names the retry path. Optionally pin a static default with `JADX_MCP_HEADLESS_APK` (env), `JADX_MCP_JADX_BIN` (binary override) and `JADX_MCP_HEADLESS_REFRESH=1` (force fresh). Every headless result is marked `"headless": true`. Endpoints that genuinely need the live GUI (`fetch_current_class`, `get_selected_text`, `get_smali_of_class`, rename/debug/comment tools) return an explicit `gui_required` error instead of pretending — run apktool for smali. The `jadx_mode` tool reports the active backend at any moment.
-
-
-## 🤖 What is JADX-AI-MCP?
-
-**JADX-AI-MCP** is a plugin for the [JADX decompiler](https://github.com/skylot/jadx) that integrates directly with [Model Context Protocol (MCP)](https://modelcontextprotocol.io) to provide **live reverse engineering support with LLMs like Claude**.
-
-Think: "Decompile → Context-Aware Code Review → AI Recommendations" — all in real time.
-
-#### High Level Sequence Diagram 
-
-```mermaid
-sequenceDiagram
-LLM CLIENT->>JADX MCP SERVER: INVOKE MCP TOOL
-JADX MCP SERVER->>JADX AI MCP PLUGIN: INVOKE HTTP REQUEST
-JADX AI MCP PLUGIN->>REQUEST HANDLERS: INVOKE HTTP REQUEST HANDLER
-REQUEST HANDLERS->>JADX GUI: PERFORM ACTION/GATHER DATA
-JADX GUI->>REQUEST HANDLERS: ACTION PERFORMED/DATA GATHERED
-REQUEST HANDLERS->>JADX AI MCP PLUGIN: CRAFT HTTP RESPONSE
-JADX AI MCP PLUGIN->>JADX MCP SERVER:HTTP RESPONSE
-JADX MCP SERVER->>LLM CLIENT: MCP TOOL RESULT
-```
-
-Watch the demos!
-
-- **Perform quick analysis**
-  
-https://github.com/user-attachments/assets/b65c3041-fde3-4803-8d99-45ca77dbe30a
-
-- **Quickly find vulnerabilities**
-
-https://github.com/user-attachments/assets/c184afae-3713-4bc0-a1d0-546c1f4eb57f
-
-- **Multiple AI Agents Support**
-
-https://github.com/user-attachments/assets/6342ea0f-fa8f-44e6-9b3a-4ceb8919a5b0
-
-- **Analyze The APK Resources**
-
-https://github.com/user-attachments/assets/f42d8072-0e3e-4f03-93ea-121af4e66eb1
-
-- **Your AI Assistant during debugging of APK using JADX**
-
-https://github.com/user-attachments/assets/2b0bd9b1-95c1-4f32-9b0c-38b864dd6aec
-
-It is combination of two tools:
-1. [JADX-AI-MCP](https://github.com/zinja-coder/jadx-ai-mcp)
-2. JADX MCP SERVER
-
----
-
-# Zin MCP Suite
- - **[APKTool-MCP-Server](https://github.com/zinja-coder/apktool-mcp-server)**
- - **[JADX-AI-MCP-Plugin](https://github.com/zinja-coder/jadx-ai-mcp)**
- - **[ZIN-MCP-Client](https://github.com/zinja-coder/zin-mcp-client)**
-
-## Current MCP Tools
-
-The following MCP tools are available:
-
-Tools that return decompiled source strip Kotlin compiler metadata (`@Metadata` /
-`@DebugMetadata`, often 25-50% of a Kotlin dump) by default; pass `slim=False` for a
-raw dump. Stripping never changes line numbers, so `with_line_numbers=True` and
-`add_comment(line=...)` keep working.
-
-- `fetch_current_class(slim=True)` — Get the class name and full source of selected class
-- `get_selected_text()` — Get currently selected text
-- `get_all_classes()` — List all classes in the project
-- `get_class_source(slim=True)` — Get full source of a given class (`with_line_numbers=True` to number the lines for `add_comment(line=...)`)
-- `get_method_by_name(slim=True)` — Fetch a method’s source
-- `search_method_by_name()` — Search method across classes
-- `search_classes_by_keyword()` — Search for classes whose source code contains a specific keyword (supports pagination)
-- `get_methods_of_class()` — List methods in a class
-- `get_fields_of_class()` — List fields in a class
-- `get_smali_of_class()` — Fetch smali of class
-- `get_main_activity_class(slim=True)` — Fetch main activity from jadx mentioned in AndroidManifest.xml file. 
-- `get_main_application_classes_code(slim=True)` — Fetch all the main application classes' code based on the package name defined in the AndroidManifest.xml.
-- `get_main_application_classes_names()` — Fetch all the main application classes' names based on the package name defined in the AndroidManifest.xml.
-- `get_android_manifest()` — Retrieve and return the AndroidManifest.xml content.
-- `get_manifest_component()` : Retrieve one component type (activity, provider, service, receiver) instead of the whole manifest
-- `get_strings()` : Fetches the strings.xml file
-- `get_all_resource_file_names()` : Retrieve all resource files names that exists in application
-- `get_resource_file()` : Retrieve resource file content
-- `get_package_tree()` : List all packages sorted by class count, flagging likely libraries
-- `get_cache_stats()` : Get decompilation cache statistics
-- `clear_cache()` : Clear the decompilation cache and reset its counters
-- `rename_class()` : Renames a class
-- `rename_method()` : Renames a method, optionally scoped to a class and signature
-- `rename_field()` : Renames a field
-- `rename_package()` : Renames a package and all its classes
-- `rename_variable()` : Renames the variable within a method
-- `headless_set_apk()` : Point the headless fallback at an APK and start decompiling it in the background
-- `jadx_mode()` : Report the active backend (GUI plugin or headless) and the decompile state
-- `add_comment()` : Adds a comment to a class, method, field or a single code line (`line=`), shown in JADX-GUI and saved with the project (re-commenting the same target updates it, an empty comment removes it)
-- `list_comments()` : Lists the comments stored in the project, optionally filtered to one class
-- `debug_get_stack_frames()` : Get the stack frames from jadx debugger
-- `debug_get_threads()` : Get the insights of threads from jadx debugger
-- `debug_get_variables()` : Get the variables from jadx debugger
-- `get_xrefs_to_class()` : Find all references to a class (returns method-level and class-level references, supports pagination)
-- `get_xrefs_to_method()` : Find all references to a method (includes override-related methods, supports pagination)
-- `get_xrefs_to_field()` : Find all references to a field (returns methods that access the field, supports pagination)
----
-
-#### Note: Tested on Claude Desktop. Support for other LLMs might be tested in future.
-
-## 🗒️ Sample Prompts
-
-🔍 Basic Code Understanding
-
-    "Explain what this class does in one paragraph."
-
-    "Summarize the responsibilities of this method."
-
-    "Is there any obfuscation in this class?"
-
-    "List all Android permissions this class might require."
-
-🛡️ Vulnerability Detection
-
-    "Are there any insecure API usages in this method?"
-
-    "Check this class for hardcoded secrets or credentials."
-
-    "Does this method sanitize user input before using it?"
-
-    "What security vulnerabilities might be introduced by this code?"
-
-🛠️ Reverse Engineering Helpers
-
-    "Deobfuscate and rename the classes and methods to something readable."
-
-    "Can you infer the original purpose of this smali method?"
-
-    "What libraries or SDKs does this class appear to be part of?"
-
-📦 Static Analysis
-
-    "List all network-related API calls in this class."
-
-    "Identify file I/O operations and their potential risks."
-
-    "Does this method leak device info or PII?"
-
-🤖 AI Code Modification
-
-    "Refactor this method to improve readability."
-
-    "Add comments to this code explaining each step."
-
-    "Rewrite this Java method in Python for analysis."
-
-📄 Documentation & Metadata
-
-    "Generate Javadoc-style comments for all methods."
-
-    "What package or app component does this class likely belong to?"
-
-    "Can you identify the Android component type (Activity, Service, etc.)?"
-
-🐞 Debugger Assistant
-```
-   "Fetch stack frames, variables and threads from debugger and provide summary"
-
-   "Based the stack frames from debugger, explain the execution flow of the application"
-
-   "Based on the state of variables, is there security threat?"
-```
-
-
----
-
-## 🛠️ Getting Started
+## Install
 
 ```bash
 git clone https://github.com/FlyPhantomFly/android-jadx-mcp.git
 cd android-jadx-mcp
-uv run jadx_mcp_server.py
+uv sync
 ```
 
-Headless mode needs only the `jadx` CLI on your `PATH`. To install the JADX-GUI plugin, [read the upstream guide](https://github.com/zinja-coder/jadx-ai-mcp?tab=readme-ov-file#%EF%B8%8F-getting-started)
+It needs Python 3.10 or newer and [uv](https://docs.astral.sh/uv/). You also need at least one of these:
 
-Demo: **Perform Code Review to Find Vulnerabilities locally**
+| Backend | What to install | What you get |
+| --- | --- | --- |
+| Headless | the [jadx](https://github.com/skylot/jadx/releases) command line, on your `PATH` | reading and searching |
+| JADX-GUI | JADX-GUI with the [jadx-ai-mcp](https://github.com/zinja-coder/jadx-ai-mcp) plugin | all of that, plus smali, renames, comments and the debugger |
 
-https://github.com/user-attachments/assets/4cd26715-b5e6-4b4b-95e4-054de6789f42
+Use plugin 6.5.0 or newer. Version 6.4.1 has no comment support, so `add_comment` and `list_comments` fail with it.
 
-### Advanced CLI Options — Understanding the Flags
+## Connect it
 
-There are **two separate connections** and each has its own host/port:
-
-```
-┌─────────────┐    --host / --port     ┌──────────────────┐   --jadx-host / --jadx-port   ┌──────────────────┐
-│  LLM Client │ ◄──────────────────►   │  jadx-mcp-server │ ──────────────────────────►   │  JADX-GUI Plugin │
-│  (Claude,   │   Where the MCP server │                  │   Where the MCP server looks  │  (jadx-ai-mcp)   │
-│   Codex..)  │   LISTENS for clients  │                  │   for the JADX plugin         │                  │
-└─────────────┘                        └──────────────────┘                               └──────────────────┘
-```
-
-| Flag | Default | Controls |
-|------|---------|----------|
-| `--http` | off | Use HTTP transport instead of stdio |
-| `--host` | `127.0.0.1` | **Where the MCP server listens** (bind address for LLM clients) |
-| `--port` | `8651` | **Which port the MCP server listens on** |
-| `--jadx-host` | `127.0.0.1` | **Where to find the JADX plugin** (the target JADX-GUI machine) |
-| `--jadx-port` | `8650` | **Which port the JADX plugin is on** |
-
-### Usage Examples
-
-**Scenario 1 — Everything on the same machine (most common):**
-```bash
-# Default: MCP server on localhost:8651, connects to JADX plugin on localhost:8650
-uv run jadx_mcp_server.py --http
-```
-
-**Scenario 2 — Docker container or WSL (MCP server accessible from host network):**
-```bash
-# MCP server listens on ALL interfaces so the host can reach it
-# JADX plugin is still on the same machine
-uv run jadx_mcp_server.py --http --host 0.0.0.0
-```
-
-**Scenario 3 — JADX-GUI running on a different machine (e.g., remote VM):**
-```bash
-# MCP server runs locally, but connects to JADX plugin on a remote machine
-uv run jadx_mcp_server.py --http --jadx-host 192.168.1.100
-```
-
-**Scenario 4 — Full remote setup (everything on different machines):**
-```bash
-# MCP server listens on all interfaces on port 9999
-# JADX plugin is on a different machine at 192.168.1.100:8652
-uv run jadx_mcp_server.py --http --host 0.0.0.0 --port 9999 --jadx-host 192.168.1.100 --jadx-port 8652
-```
-
-> [!CAUTION]
-> ### ⚠️ Security Warning — Remote Binding
->
-> When using `--host 0.0.0.0` (or any non-localhost address), the MCP server binds to **all network interfaces** over **plain HTTP with no authentication**. This means:
->
-> - **Anyone on the network** can connect and invoke all MCP tools
-> - There is **no TLS encryption** — traffic can be intercepted
-> - An attacker can use the server to **read decompiled code**, **rename classes/methods**, and **access debug info**
->
-> **Mitigations:**
-> - Only bind to `0.0.0.0` on **trusted, isolated networks** (e.g., Docker bridge, local VM)
-> - Use a **firewall** to restrict access to the MCP port
-> - Consider an **SSH tunnel** instead: `ssh -L 8651:127.0.0.1:8651 remote-host`
->
-> Similarly, `--jadx-host` with a non-localhost address means the MCP server will make **unauthenticated HTTP requests** to that host. Ensure the target is trusted.
-
-### Driving the server from any OpenAI-compatible model
-
-MCP-aware apps connect directly. For everything else that speaks `POST /v1/chat/completions` —
-OpenRouter, LiteLLM, vLLM, Ollama's OpenAI layer, OmniRoute, … — `examples/openai_compatible_client.py`
-is a reference adapter: it connects to a running `jadx_mcp_server.py --http`, converts the MCP tool list
-into OpenAI function-calling tools, and runs the call → execute → feed-back loop until the model answers.
+Claude Code:
 
 ```bash
-# terminal 1
-uv run jadx_mcp_server.py --http --host 127.0.0.1 --port 9000
-
-# the example needs the openai SDK; the server itself does not
-pip install -r examples/requirements.txt
-
-# OpenAI
-OPENAI_API_KEY=sk-... python examples/openai_compatible_client.py \
-  --prompt "What does com.example.app.MainActivity do?"
-
-# a local gateway (any placeholder key works)
-OPENAI_BASE_URL=http://127.0.0.1:11434/v1 OPENAI_API_KEY=ollama OPENAI_MODEL=llama3.1 \
-  python examples/openai_compatible_client.py
-
-# show the tool schema the model is offered, without calling a model at all
-python examples/openai_compatible_client.py --list-tools
+claude mcp add jadx -- uv --directory /path/to/android-jadx-mcp run jadx_mcp_server.py
 ```
 
-`--base-url`, `--api-key` and `--model` (or the `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL`
-environment variables) point it at any provider. `--max-steps` caps how many tool rounds a question may
-take and `--max-tool-chars` truncates a single result, so one large class dump cannot blow the model's
-context. Run it without `--prompt` for an interactive session.
+opencode, in `~/.config/opencode/opencode.json`:
 
+```json
+{
+  "mcp": {
+    "jadx": {
+      "type": "local",
+      "command": ["uv", "--directory", "/path/to/android-jadx-mcp", "run", "jadx_mcp_server.py"],
+      "enabled": true
+    }
+  }
+}
+```
 
-## 🛣️ Future Roadmap
+Claude Desktop, in `claude_desktop_config.json`:
 
-- [x] Add Support for apktool
+```json
+{
+  "mcpServers": {
+    "jadx": {
+      "command": "uv",
+      "args": ["--directory", "/path/to/android-jadx-mcp", "run", "jadx_mcp_server.py"]
+    }
+  }
+}
+```
 
- - [ ] Add support for hermes code (ReactNative Application)
+If the client cannot find `uv`, use its full path. For a client that speaks the OpenAI API and not MCP, there is a small adapter in [`examples/openai_compatible_client.py`](examples/openai_compatible_client.py); start the server with `--http --port 9000` first.
 
- - [ ] Add docker support
+## A first session
 
- - [x] Add more useful MCP Tools
+- "Open /home/me/apks/app.apk and tell me when it's ready." (`headless_set_apk`, `jadx_mode`)
+- "Which packages are the app's own code and which are libraries?" (`get_package_tree`)
+- "List the exported activities and what they accept." (`get_manifest_component`)
+- "Find where the login request is built." (`search_classes_by_keyword`, `get_method_by_name`)
+- "Who calls `decrypt` in com.example.app.Crypto?" (`get_xrefs_to_method`)
+- "Work out what class `a.b.c` does, give it a proper name and leave a comment." (`get_class_source`, `rename_class`, `add_comment`)
+- "I'm stopped at a breakpoint. Explain how we got here." (`debug_get_stack_frames`, `debug_get_variables`)
 
- - [x] Make LLM be able to modify code on JADX
+Two [agent skills](.opencode/skills) ship in the repo and are picked up by both opencode and Claude Code. `jadx-mcp` covers using the tools, and `jadx-mcp-dev` covers changing them.
 
- - [x] Add prompts templates, give llm access to Android APK Files as Resources
+## The tool set
 
- - [ ] ~~Build MCP Client to support Local LLM~~
+| Area | Tools | Without the GUI |
+| --- | --- | --- |
+| Backend | `headless_set_apk`, `jadx_mode` | yes |
+| Finding your way around | `get_package_tree`, `get_all_classes`, `get_main_activity_class`, `get_main_application_classes_names`, `get_main_application_classes_code` | yes |
+| Reading code | `get_class_source`, `get_method_by_name`, `get_methods_of_class`, `get_fields_of_class` | yes |
+| Bytecode | `get_smali_of_class` | no |
+| Searching | `search_classes_by_keyword`, `search_method_by_name` | yes, as text search |
+| Cross-references | `get_xrefs_to_class`, `get_xrefs_to_method`, `get_xrefs_to_field` | yes, as text search |
+| Manifest and resources | `get_android_manifest`, `get_manifest_component`, `get_strings`, `get_all_resource_file_names`, `get_resource_file` | yes |
+| What's open in the GUI | `fetch_current_class`, `get_selected_text` | no |
+| Renaming | `rename_class`, `rename_method`, `rename_field`, `rename_package`, `rename_variable` | no |
+| Comments | `add_comment`, `list_comments` | no |
+| Debugger | `debug_get_stack_frames`, `debug_get_threads`, `debug_get_variables` | no |
+| Cache | `get_cache_stats`, `clear_cache` | yes |
 
- - [ ] **END-GOAL** : Make all android reverse engineering and APK modification tools Connect with single MCP server to make reverse engineering apk files as easy as possible purely from vibes.
+Tools that return source remove Kotlin's `@Metadata` annotations, which can be a quarter to half of a class and tell you little. Line numbers stay the same, so line comments still land in the right place. Pass `slim=False` for the untouched source.
 
-## NOTE For Contributors
+## Headless mode
 
- - The files related to JADX-AI-MCP can be found [here](https://github.com/zinja-coder/jadx-ai-mcp)
+If nothing answers on the plugin's port, the server switches to headless mode by itself. Call `headless_set_apk` with a path, and jadx decompiles the APK in the background. `jadx_mode` tells you when it is ready. The result is kept in `~/.cache/jadx-mcp-headless`, so the next session with the same APK starts quickly.
 
- - The files related to **jadx-mcp-server** can be found in this repository only.
+It is not a full replacement for the GUI:
 
-## 🙏 Credits
+- **Many real apps fail to load.** jadx reports an error if even one method fails to decompile, and the server currently treats that as a failed run. A tiny demo app loaded fine in testing, but two ordinary open-source apps did not. If `jadx_mode` says `failed (exit 3)`, open the APK in JADX-GUI.
+- Searches and cross-references match text and do not follow a call graph. Expect noise on short, obfuscated names.
+- Searches stop at 500 matches, so read a total of 500 as "500 or more".
+- Method and field lists are parsed from the Java source and can miss unusual declarations.
 
-This project is a plugin for JADX, an amazing open-source Android decompiler created and maintained by [@skylot](https://github.com/skylot). All core decompilation logic belongs to them. I have only extended it to support my MCP server with AI capabilities.
+Every headless result carries `"headless": true`, so you can tell which backend answered.
 
-[📎 Original README (JADX)](https://github.com/skylot/jadx)
+## Settings
 
-This MCP server is made possible by the extensibility of JADX-GUI and the amazing Android reverse engineering community.
+| Flag | Default | What it does |
+| --- | --- | --- |
+| `--http` | off | serve over HTTP instead of stdio |
+| `--host` | `127.0.0.1` | address the MCP server listens on |
+| `--port` | `8651` | port the MCP server listens on |
+| `--jadx-host` | `127.0.0.1` | where the JADX-GUI plugin is |
+| `--jadx-port` | `8650` | the plugin's port |
 
-Also huge thanks to [@aaddrick](https://github.com/aaddrick) for developing Claude desktop for Debian based linux.
+Headless mode reads these environment variables:
 
-And in last thanks to [@anthropics](https://github.com/anthropics) for developing the Model Context Protocol and [@FastMCP](https://github.com/modelcontextprotocol/python-sdk) team
+- `JADX_MCP_HEADLESS_APK`: an APK to use by default, if you always work on the same one.
+- `JADX_MCP_JADX_BIN`: path to jadx, if it is not on your `PATH`.
+- `JADX_MCP_HOME`: where to put the cache folder instead of `~/.cache`.
 
-And all open source maintainers and contributors that makes libraries and dependencies which allows project like this possible.
+To decompile an APK again, call `headless_set_apk` with `refresh=True`.
 
-## Audited and Received Assessment Badge
+## Staying safe
 
-[![MseeP.ai Security Assessment Badge](https://mseep.net/pr/zinja-coder-jadx-mcp-server-badge.png)](https://mseep.ai/app/zinja-coder-jadx-mcp-server)
+- Renames and comments change your open JADX project. Set those tools to ask first in your client.
+- `--http` has no password and no encryption. Leave it on `127.0.0.1`, and use an SSH tunnel to reach it from another machine.
+- The JADX-GUI plugin has no password either. Block port 8650 in your firewall on networks you do not trust.
+- An app can try to steer the assistant through its own strings and class names. Treat what comes out of an APK as data, and use a VM for hostile samples.
 
-Thank you Mseep.net for auditing and providing Assessment Badge.
+Only analyse apps you own or have permission to test.
 
-### Dependencies
+## Companion servers
 
-This project uses following awesome libraries.
+This server reads Java-level code. For the rest of the job:
 
-- Plugin - Java
-  - Javalin     - https://javalin.io/ - Apache 2.0 License
-  - SLF4J       - https://slf4j.org/  - MIT License
-  - org.w3c.dom - https://mvnrepository.com/artifact/org.w3c.dom - W3C Software and Document License
+- [android-re-mcp](https://github.com/FlyPhantomFly/android-re-mcp): devices, Frida, traffic capture, patching and signing
+- [android-unidbg-mcp](https://github.com/FlyPhantomFly/android-unidbg-mcp): run native libraries without a phone
+- [android-renef-mcp](https://github.com/FlyPhantomFly/android-renef-mcp): Lua hooks on a rooted device
+- [android-edbg-mcp](https://github.com/FlyPhantomFly/android-edbg-mcp): eBPF debugging on the device
 
-- MCP Server - Python
-  - FastMCP - https://github.com/jlowin/fastmcp - Apache 2.0 License
-  - httpx   - https://www.python-httpx.org      - BSD-3-Clause (“BSD licensed”) 
+## Working on it
 
-## 📄 License
+```bash
+uv run python -m unittest discover -s tests -t .
+```
 
-This plugin inherits the Apache 2.0 License from the original JADX repository.
+The tests need neither JADX-GUI nor a phone. `test.sh` runs against a live server and renames things in whatever project is open, so use it only with a throwaway one. [CONTRIBUTING.md](CONTRIBUTING.md) covers pull requests, and [SECURITY.md](SECURITY.md) is for reporting vulnerabilities.
 
-## ⚖️ Legal Warning
+## Credits
 
-**Disclaimer**
+Most of this code was written by [Jafar Pathan](https://github.com/zinja-coder) and the [jadx-mcp-server contributors](https://github.com/zinja-coder/jadx-mcp-server/graphs/contributors). jadx itself is by [skylot](https://github.com/skylot). If the GUI plugin is useful to you, star [their repo](https://github.com/zinja-coder/jadx-ai-mcp) too.
 
-The tools `jadx-ai-mcp` and `jadx_mcp_server` are intended strictly for educational, research, and ethical security assessment purposes. They are provided "as-is" without any warranties, expressed or implied. Users are solely responsible for ensuring that their use of these tools complies with all applicable laws, regulations, and ethical guidelines.
+## License
 
-By using `jadx-ai-mcp` or `jadx_mcp_server`, you agree to use them only in environments you are authorized to test, such as applications you own or have explicit permission to analyze. Any misuse of these tools for unauthorized reverse engineering, infringement of intellectual property rights, or malicious activity is strictly prohibited.
-
-The developers of `jadx-ai-mcp` and `jadx_mcp_server` shall not be held liable for any damage, data loss, legal consequences, or other consequences resulting from the use or misuse of these tools. Users assume full responsibility for their actions and any impact caused by their usage.
-
-Use responsibly. Respect intellectual property. Follow ethical hacking practices.
-
----
-
-## 🙌 Contribute or Support
-
-- Found it useful? Give it a ⭐️
-- Got ideas? Open an [issue](https://github.com/FlyPhantomFly/android-jadx-mcp/issues) or submit a PR
-- Built something on top? DM me or mention me — I’ll add it to the README!
-
----
-
-Built with ❤️ for the reverse engineering and AI communities.
+Apache 2.0, the same as upstream. See [LICENSE](LICENSE).

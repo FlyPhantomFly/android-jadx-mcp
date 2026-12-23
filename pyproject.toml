@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "jadx-mcp-server"
 version = "0.1.0"
-description = "Add your description here"
+description = "MCP server for reading and annotating decompiled Android apps with jadx, headless or through JADX-GUI"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
