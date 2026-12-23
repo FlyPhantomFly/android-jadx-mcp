@@ -11,7 +11,7 @@ Thank you for considering contributing to the project! We welcome contributions 
    ```bash
    git clone https://github.com/your-username/jadx-ai-mcp.git
    # or
-   git clone https://github.com/your-username/jadx-mcp-server.git
+   git clone https://github.com/your-username/android-jadx-mcp.git
 
    # Create a new branch
    git checkout -b your-feature-branch

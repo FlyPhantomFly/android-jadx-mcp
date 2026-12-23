@@ -57,3 +57,6 @@ target/
 
 ### dependecy ###
 lib/
+
+### Local audit reports ###
+reports/

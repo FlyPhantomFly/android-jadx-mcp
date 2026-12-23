@@ -23,7 +23,7 @@ def jadx_mcp_server_banner() -> str:
             
             
             Author         -> Jafar Pathan (zinja-coder@github)
-            For Issues     -> https://github.com/zinja-coder/jadx-mcp-server
+            For Issues     -> https://github.com/FlyPhantomFly/android-jadx-mcp
             Server Version -> v6.5.0
             
           """

@@ -1,6 +1,9 @@
 <div align="center">
 
-# JADX-MCP-SERVER (Part of Zin's Reverse Engineering MCP Suite)
+# android-jadx-mcp
+
+An independently maintained fork of [zinja-coder/jadx-mcp-server](https://github.com/zinja-coder/jadx-mcp-server), based on v6.5.0.
+It adds a headless mode that works without JADX-GUI. For live GUI features it still uses the upstream [jadx-ai-mcp](https://github.com/zinja-coder/jadx-ai-mcp) plugin.
 
 ⚡ Fully automated MCP server built to communicate with JADX-AI-MCP Plugin to analyze Android APKs using LLMs like Claude — uncover vulnerabilities, parse manifests, and reverse engineer effortlessly.
 
@@ -167,13 +170,8 @@ Thanks to these wonderful people for their contributions ⭐
 <!-- MCP (Model Context Protocol) server that connects to a custom plugin of [JADX](https://github.com/skylot/jadx) called [JADX-AI-MCP](https://github.com/zinja-coder/jadx-ai-mcp) and provides reverse engineering capabilities directly to local LLMs like Claude Desktop.-->
 
 <div align="center">
-    <img alt="banner" height="480px" widht="620px" src="static/image.png">
+    <img alt="banner" height="480px" width="620px" src="static/image.png">
 </div>
-
-#### ReadTheDocs:
- - We are now live at Read The Docs: 
-
---- 
 
 #### Download now: https://github.com/zinja-coder/jadx-ai-mcp/releases
 
@@ -198,7 +196,7 @@ The decompile runs once with the headless jadx CLI into `~/.cache/jadx-mcp-headl
 
 ## 🤖 What is JADX-AI-MCP?
 
-**JADX-AI-MCP** is a plugin for the [JADX decompiler](https://github.com/skylot/jadx) that integrates directly with [Model Context Protocol (MCP)](https://github.com/anthropic/mcp) to provide **live reverse engineering support with LLMs like Claude**.
+**JADX-AI-MCP** is a plugin for the [JADX decompiler](https://github.com/skylot/jadx) that integrates directly with [Model Context Protocol (MCP)](https://modelcontextprotocol.io) to provide **live reverse engineering support with LLMs like Claude**.
 
 Think: "Decompile → Context-Aware Code Review → AI Recommendations" — all in real time.
 
@@ -246,7 +244,7 @@ It is combination of two tools:
 
 # Zin MCP Suite
  - **[APKTool-MCP-Server](https://github.com/zinja-coder/apktool-mcp-server)**
- - **[JAD-AI-MCP-Plugin](https://github.com/zinja-coder/jadx-ai-mcp)**
+ - **[JADX-AI-MCP-Plugin](https://github.com/zinja-coder/jadx-ai-mcp)**
  - **[ZIN-MCP-Client](https://github.com/zinja-coder/zin-mcp-client)**
 
 ## Current MCP Tools
@@ -272,19 +270,28 @@ raw dump. Stripping never changes line numbers, so `with_line_numbers=True` and
 - `get_main_application_classes_code(slim=True)` — Fetch all the main application classes' code based on the package name defined in the AndroidManifest.xml.
 - `get_main_application_classes_names()` — Fetch all the main application classes' names based on the package name defined in the AndroidManifest.xml.
 - `get_android_manifest()` — Retrieve and return the AndroidManifest.xml content.
-- `get_manifest_component` - Retrieve specific manifest component instead of whole manifest file
+- `get_manifest_component()` : Retrieve one component type (activity, provider, service, receiver) instead of the whole manifest
 - `get_strings()` : Fetches the strings.xml file
 - `get_all_resource_file_names()` : Retrieve all resource files names that exists in application
 - `get_resource_file()` : Retrieve resource file content
+- `get_package_tree()` : List all packages sorted by class count, flagging likely libraries
+- `get_cache_stats()` : Get decompilation cache statistics
+- `clear_cache()` : Clear the decompilation cache and reset its counters
+- `rename_class()` : Renames a class
+- `rename_method()` : Renames a method, optionally scoped to a class and signature
+- `rename_field()` : Renames a field
+- `rename_package()` : Renames a package and all its classes
 - `rename_variable()` : Renames the variable within a method
+- `headless_set_apk()` : Point the headless fallback at an APK and start decompiling it in the background
+- `jadx_mode()` : Report the active backend (GUI plugin or headless) and the decompile state
 - `add_comment()` : Adds a comment to a class, method, field or a single code line (`line=`), shown in JADX-GUI and saved with the project (re-commenting the same target updates it, an empty comment removes it)
 - `list_comments()` : Lists the comments stored in the project, optionally filtered to one class
 - `debug_get_stack_frames()` : Get the stack frames from jadx debugger
 - `debug_get_threads()` : Get the insights of threads from jadx debugger
 - `debug_get_variables()` : Get the variables from jadx debugger
-- `xrefs_to_class()` : Find all references to a class (returns method-level and class-level references, supports pagination)
-- `xrefs_to_method()` : Find all references to a method (includes override-related methods, supports pagination)
-- `xrefs_to_field()` : Find all references to a field (returns methods that access the field, supports pagination)
+- `get_xrefs_to_class()` : Find all references to a class (returns method-level and class-level references, supports pagination)
+- `get_xrefs_to_method()` : Find all references to a method (includes override-related methods, supports pagination)
+- `get_xrefs_to_field()` : Find all references to a field (returns methods that access the field, supports pagination)
 ---
 
 #### Note: Tested on Claude Desktop. Support for other LLMs might be tested in future.
@@ -345,7 +352,7 @@ raw dump. Stripping never changes line numbers, so `with_line_numbers=True` and
 
 🐞 Debugger Assistant
 ```
-   "Fetch stack frames, varirables and threads from debugger and provide summary"
+   "Fetch stack frames, variables and threads from debugger and provide summary"
 
    "Based the stack frames from debugger, explain the execution flow of the application"
 
@@ -357,7 +364,13 @@ raw dump. Stripping never changes line numbers, so `with_line_numbers=True` and
 
 ## 🛠️ Getting Started
 
-[READ HERE](https://github.com/zinja-coder/jadx-ai-mcp?tab=readme-ov-file#%EF%B8%8F-getting-started)
+```bash
+git clone https://github.com/FlyPhantomFly/android-jadx-mcp.git
+cd android-jadx-mcp
+uv run jadx_mcp_server.py
+```
+
+Headless mode needs only the `jadx` CLI on your `PATH`. To install the JADX-GUI plugin, [read the upstream guide](https://github.com/zinja-coder/jadx-ai-mcp?tab=readme-ov-file#%EF%B8%8F-getting-started)
 
 Demo: **Perform Code Review to Find Vulnerabilities locally**
 
@@ -489,8 +502,6 @@ This project is a plugin for JADX, an amazing open-source Android decompiler cre
 
 [📎 Original README (JADX)](https://github.com/skylot/jadx)
 
-The original README.md from jadx is included here in this repository for reference and credit.
-
 This MCP server is made possible by the extensibility of JADX-GUI and the amazing Android reverse engineering community.
 
 Also huge thanks to [@aaddrick](https://github.com/aaddrick) for developing Claude desktop for Debian based linux.
@@ -539,7 +550,7 @@ Use responsibly. Respect intellectual property. Follow ethical hacking practices
 ## 🙌 Contribute or Support
 
 - Found it useful? Give it a ⭐️
-- Got ideas? Open an [issue](https://github.com/zinja-coder/jadx-mcp-server/issues) or submit a PR
+- Got ideas? Open an [issue](https://github.com/FlyPhantomFly/android-jadx-mcp/issues) or submit a PR
 - Built something on top? DM me or mention me — I’ll add it to the README!
 
 ---
