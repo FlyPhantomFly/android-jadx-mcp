@@ -26,6 +26,7 @@ The fork starts from upstream v6.5.0. I needed it to work without a GUI open, an
 | Listing with `count=0` ("all") | stops at 100 items | returns everything, as documented |
 | `get_manifest_component` with `only_exported` | skips components marked `exported="true"` that have no intent filter | includes them |
 | Tool list in the README | 7 tools missing, 3 under the wrong name | matches the server |
+| Reading a class again after a rename | can show the old names | shows the new ones |
 | A failed call | looks like a success with an `error` inside | flagged as an error, with the same details |
 | `get_main_application_classes_code` by default | 100 classes at once | 10 classes, then pages |
 | HTTP mode | accepts any `Host` and `Origin` | refuses foreign ones on a local address |
@@ -50,7 +51,9 @@ It needs Python 3.10 or newer and [uv](https://docs.astral.sh/uv/). You also nee
 
 Version 1.x of this server is tested with plugin 6.5.0; use that or newer. Version 6.4.1 has no comment support, so `add_comment` and `list_comments` fail with it.
 
-If comments are refused with "did not render", or renames do not show up in an app you had open before, set JADX-GUI's code cache to memory in its preferences (`"codeCacheMode": "MEMORY"` in `gui.json`). With jadx 1.5.7 and plugin 6.5.0, edits to an app reopened from the disk cache did not take effect.
+If comments are refused with "did not render", set JADX-GUI's code cache to memory in its preferences (`"codeCacheMode": "MEMORY"` in `gui.json`). With jadx 1.5.7 and plugin 6.5.0, comments failed in an app that JADX-GUI reopened from its disk cache. Renames are not affected.
+
+Rename variables before the method they are in. The plugin cannot find the variables of a renamed method.
 
 ## Connect it
 

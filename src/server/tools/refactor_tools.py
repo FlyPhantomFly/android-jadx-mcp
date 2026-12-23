@@ -94,10 +94,18 @@ async def rename_package(old_package_name: str, new_package_name: str) -> dict:
     MCP Tool: rename_package
     Description: Refactors entire package structure and class namespaces
     """
-    return await get_from_jadx("rename-package", {
+    result = await get_from_jadx("rename-package", {
         "old_package_name": old_package_name,
         "new_package_name": new_package_name
     })
+    if "error" in result:
+        return result
+    # The plugin answers 200 even when it renamed nothing or only some of the classes.
+    if result.get("total") == 0:
+        return {**result, "error": f"No classes found in package {old_package_name}."}
+    if result.get("errors"):
+        return {**result, "error": f"Renamed {result.get('renamed')} of {result.get('total')} classes."}
+    return result
 
 
 async def rename_variable(class_name: str, method_name: str, variable_name: str, new_name: str, reg: str = None, ssa: str = None) -> dict:
@@ -129,4 +137,10 @@ async def rename_variable(class_name: str, method_name: str, variable_name: str,
     if ssa:
         params["ssa"] = ssa
 
-    return await get_from_jadx("rename-variable", params)
+    result = await get_from_jadx("rename-variable", params)
+    if "not found in method" in str(result.get("error", "")):
+        result["hint"] = (
+            "The plugin cannot find variables of a method that was itself renamed. Rename the "
+            "variables first, or give the method its original name back for the moment."
+        )
+    return result

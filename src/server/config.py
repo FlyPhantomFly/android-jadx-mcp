@@ -13,6 +13,7 @@ import logging
 import httpx
 import json
 import sys
+import time
 from typing import Union, Dict, Any
 
 # Default Configuration
@@ -102,6 +103,30 @@ def plugin_reachable() -> bool:
         return False
 
 
+# Plugin 6.5.0 keeps decompiled source in a cache of its own and does not drop it when
+# something is renamed, so a class read before a rename would show the old names for good.
+# JADX-GUI also applies renames in the background: source read during the first seconds can
+# be old and is cached again, so the cache is dropped before every request in that time and
+# once more after it.
+RENAME_SETTLE_SECONDS = 30.0
+_renamed_at = None
+
+
+async def _drop_stale_source(client: httpx.AsyncClient) -> None:
+    global _renamed_at
+    renamed_at = _renamed_at
+    if renamed_at is None:
+        return
+    try:
+        resp = await client.post(f"{JADX_HTTP_BASE}/cache-clear", timeout=30)
+        resp.raise_for_status()
+    except httpx.HTTPError as e:
+        logger.error(f"Could not clear the plugin's source cache after a rename: {e}")
+        return
+    if time.monotonic() - renamed_at > RENAME_SETTLE_SECONDS and _renamed_at == renamed_at:
+        _renamed_at = None
+
+
 def _record_gui_request(endpoint: str, post: bool = False) -> None:
     """Update the jadx_mode report when the live JADX-GUI plugin served a call."""
     try:
@@ -133,10 +158,15 @@ async def get_from_jadx(
     Note:
         Automatically handles JSON parsing with fallback to text response
     """
+    global _renamed_at
     params = params or {}
     url = f"{JADX_HTTP_BASE}/{endpoint.lstrip('/')}"
     try:
         async with httpx.AsyncClient(trust_env=False) as client:
+            if endpoint.startswith("rename-"):
+                _renamed_at = time.monotonic()  # even a failed or timed out one may apply
+            else:
+                await _drop_stale_source(client)
             resp = await client.get(url, params=params, timeout=timeout)
             resp.raise_for_status()
 

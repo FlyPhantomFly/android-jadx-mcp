@@ -82,4 +82,15 @@ async def list_comments(class_name: str = "") -> dict:
     params = {}
     if class_name:
         params["class_name"] = class_name
-    return await get_from_jadx("list-comments", params)
+    result = await get_from_jadx("list-comments", params)
+    if class_name and result.get("total") == 0:
+        everything = await get_from_jadx("list-comments")
+        if everything.get("total"):
+            result["note"] = (
+                "Comments are stored under a class's original name. If this class was renamed, "
+                "ask for that name, or list all comments."
+            )
+            result["commented_classes"] = sorted(
+                {entry["class_name"] for entry in everything.get("comments", []) if entry.get("class_name")}
+            )
+    return result

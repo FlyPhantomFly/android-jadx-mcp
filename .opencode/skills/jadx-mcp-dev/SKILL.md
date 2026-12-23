@@ -44,6 +44,8 @@ in `search_tools.py`, not `get_from_jadx`.
    `add_comment(line=N)` depends on it.
 6. Return failures as `{"error": ...}` and pass an upstream `error` through unchanged. The
    `_FlagErrors` middleware turns them into MCP errors.
+   The plugin does not drop its source cache after a rename, so `get_from_jadx` clears it for
+   every endpoint starting with `rename-`. A new endpoint that changes code needs the same.
 7. Also add the endpoint to `_GET_HANDLERS` or
    `GUI_REQUIRED_ENDPOINTS` in `src/server/headless.py`.
 8. Add a test, call the tool in `tests/smoke.py`, and update the README tool list. Names must

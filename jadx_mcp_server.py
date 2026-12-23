@@ -321,7 +321,9 @@ async def rename_package(old_package_name: str, new_package_name: str) -> dict:
 
 @mcp.tool(annotations=_WRITE)
 async def rename_variable(class_name: str, method_name: str, variable_name: str, new_name: str, reg: str | None = None, ssa: str | None = None) -> dict:
-    """Renames a specific variable in a method."""
+    """Renames a specific variable in a method.
+
+    Rename variables before the method they are in: the plugin cannot find them afterwards."""
     return await tools.refactor_tools.rename_variable(class_name, method_name, variable_name, new_name, reg, ssa)
 
 
@@ -373,7 +375,7 @@ async def list_comments(class_name: str = "") -> dict:
 
     Each entry reports class_name, node_type (CLASS/METHOD/FIELD), node_id, comment and
     style. Use this before add_comment to see what is already annotated instead of
-    re-deriving it."""
+    re-deriving it. A renamed class keeps its comments under its original name."""
     return await tools.comment_tools.list_comments(class_name)
 
 
@@ -391,7 +393,10 @@ async def debug_get_threads() -> dict:
 
 @mcp.tool(annotations=_READ)
 async def debug_get_variables() -> dict:
-    """Get current variables when process is suspended."""
+    """Get current variables when process is suspended.
+
+    `registers` holds the locals and arguments of the top frame. `thisObject` has the fields
+    of `this`, but is empty when JADX-GUI's own debugger panel does not list them."""
     return await tools.debug_tools.debug_get_variables()
 
 

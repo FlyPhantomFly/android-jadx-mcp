@@ -1,7 +1,7 @@
 """Version and startup banner."""
 
 # The only place the version is written; pyproject.toml reads it from here.
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 
 def jadx_mcp_server_banner() -> str:
     """

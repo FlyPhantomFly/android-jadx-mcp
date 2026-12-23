@@ -145,6 +145,14 @@ async def edit(smoke, main):
     check("smoke test" in str(await call("list_comments", class_name=main)), "comment is stored")
     await call("add_comment", class_name=main, comment="")
     check("smoke test" not in str(await call("list_comments", class_name=main)), "comment is removed")
+    # The class was read above, so an old copy of its source is in the plugin's cache.
+    fields = (await call("get_fields_of_class", class_name=main)).get("fields", [])
+    if fields:
+        field = fields[0]["name"]
+        await call("rename_field", class_name=main, field_name=field, new_name="smokeField")
+        check(await renamed_to(main, "smokeField"), "field is renamed")
+        await call("rename_field", class_name=main, field_name="smokeField", new_name=field)
+    await call("rename_package", fails=True, old_package_name="no.such.package", new_package_name="x.y")
     await call("rename_class", class_name=main, new_name="SmokeRenamed")
     check(await renamed_to(renamed, "class SmokeRenamed"), "class is renamed")
     await call("rename_class", class_name=renamed, new_name=simple)
