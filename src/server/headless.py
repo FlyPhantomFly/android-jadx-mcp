@@ -34,6 +34,8 @@ Honest limits, also surfaced per-result as ``"headless": true``:
 from __future__ import annotations
 
 import asyncio
+import atexit
+import glob
 import hashlib
 import logging
 import os
@@ -58,7 +60,7 @@ APK_ENV = "JADX_MCP_HEADLESS_APK"
 BIN_ENV = "JADX_MCP_JADX_BIN"
 REFRESH_ENV = "JADX_MCP_HEADLESS_REFRESH"
 
-CACHE_ROOT = Path(os.environ.get("JADX_MCP_HOME", str(Path.home() / ".cache"))) / "jadx-mcp-headless"
+CACHE_ROOT = Path(os.environ.get("JADX_MCP_HOME") or Path.home() / ".cache").expanduser() / "jadx-mcp-headless"
 
 MAX_MATCHES = 500
 MAX_SEARCH_HITS = 5000
@@ -92,6 +94,8 @@ _decompile_lock = threading.Lock()
 # APKs already refreshed because of JADX_MCP_HEADLESS_REFRESH=1, so the variable
 # forces one fresh decompile per server process rather than one per tool call.
 _env_refreshed: set = set()
+# The running jadx, stopped when the server exits so it does not keep working for nobody.
+_jadx_process: Optional[subprocess.Popen] = None
 _runtime: Dict[str, Any] = {"apk": None}
 _status: Dict[str, Any] = {"state": "idle", "apk": None, "detail": "", "generation": 0}
 
@@ -205,7 +209,14 @@ def _bg_decompile(apk: str, refresh: bool, generation: int) -> None:
 
 
 class HeadlessUnavailable(Exception):
-    """Headless fallback cannot proceed (no APK configured, jadx missing, decompile failed)."""
+    """Headless mode cannot answer: no APK, no jadx, a failed decompile or an unknown name.
+
+    Keyword arguments are added to the error result.
+    """
+
+    def __init__(self, message: str, **details: Any):
+        super().__init__(message)
+        self.details = details
 
 
 def gui_required(endpoint: str) -> Dict[str, Any]:
@@ -248,6 +259,43 @@ def _has_cached_sources(out: Path) -> bool:
     return sources.is_dir() and any(sources.rglob("*.java"))
 
 
+def _run_jadx(cmd: List[str], timeout: float = 1800) -> "subprocess.CompletedProcess[str]":
+    """subprocess.run, but the process can be stopped when the server exits."""
+    global _jadx_process
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                          encoding="utf-8", errors="replace") as proc:
+        _jadx_process = proc
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except BaseException:
+            proc.kill()
+            raise
+        finally:
+            _jadx_process = None
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+@atexit.register
+def _stop_jadx() -> None:
+    proc = _jadx_process
+    if proc and proc.poll() is None:
+        proc.kill()
+
+
+def _remove_abandoned(out: Path) -> None:
+    """Delete half-finished decompiles of this APK left by servers that were killed."""
+    for folder in out.parent.glob(f".{glob.escape(out.name)}.tmp-*"):
+        pid = folder.name.rpartition(".tmp-")[2].partition("-")[0]
+        if os.name != "posix" or not pid.isdigit() or int(pid) == os.getpid():
+            continue
+        try:
+            os.kill(int(pid), 0)        # only asks whether the process exists
+        except ProcessLookupError:
+            shutil.rmtree(folder, ignore_errors=True)
+        except OSError:
+            continue
+
+
 def _decompile_for(apk: Optional[str], refresh: bool = False) -> Dict[str, Any]:
     """Synchronous decompile-or-reuse for one APK; caller holds _decompile_lock."""
     if not apk:
@@ -283,6 +331,7 @@ def _decompile_for(apk: Optional[str], refresh: bool = False) -> Dict[str, Any]:
 
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.parent / f".{out.name}.tmp-{os.getpid()}-{threading.get_ident()}"
+    _remove_abandoned(out)
     if tmp.exists():
         shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True, exist_ok=True)
@@ -290,14 +339,7 @@ def _decompile_for(apk: Optional[str], refresh: bool = False) -> Dict[str, Any]:
     cmd = [jadx_bin, "-d", str(tmp), "--no-imports", apk]
     try:
         try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=1800,
-            )
+            proc = _run_jadx(cmd)
         except FileNotFoundError as exc:
             raise HeadlessUnavailable(
                 f"jadx binary not found ('{jadx_bin}'). Install jadx or set {BIN_ENV}."
@@ -481,6 +523,39 @@ def _find_methods(java_type: JavaType, method_name: str) -> List[Method]:
     return found
 
 
+def _by_signature(items: list, params: Dict[str, Any], matches, text_of) -> list:
+    """Keep the overloads that fit method_signature, or a signature in method_name."""
+    method_name = params.get("method_name") or ""
+    signature = params.get("method_signature") or ""
+    if not signature and "(" in method_name:
+        signature = method_name[method_name.index("("):]
+    if not signature:
+        return items
+    wanted = javasource.parse_signature(signature)
+    if wanted is None:
+        raise HeadlessUnavailable(f"cannot read method_signature '{signature}'; write it like "
+                                  "'(I)V' or '(int, java.lang.String)'")
+    found = [item for item in items if matches(item, wanted)]
+    if not found:
+        raise HeadlessUnavailable(
+            f"no overload of '{method_name.split('(', 1)[0]}' matches '{signature}'. "
+            f"Overloads: {'; '.join(text_of(item) for item in items)}",
+            overloads=[text_of(item) for item in items])
+    return found
+
+
+def _source_overloads(java_type: JavaType, methods: List[Method], params: Dict[str, Any]) -> List[Method]:
+    return _by_signature(
+        methods, params, lambda m, wanted: javasource.matches_signature(m, wanted, java_type.type_vars),
+        lambda m: m.declaration)
+
+
+def _graph_overloads(methods: list, params: Dict[str, Any]) -> list:
+    return _by_signature(
+        methods, params, lambda m, wanted: javasource.signature_matches(m.signature, wanted),
+        lambda m: m.signature)
+
+
 def _signed_int(value: Any, default: int = 0) -> int:
     try:
         return int(value if value not in (None, "") else default)
@@ -605,23 +680,9 @@ def _h_fields_of_class(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str
 
 
 def _h_method_by_name(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
-    method_name = params.get("method_name", "")
-    signature = params.get("method_signature") or ""
-    if not signature and "(" in method_name:
-        signature = method_name[method_name.index("("):]
     _, source, java_type = _find_class(params.get("class_name", ""))
-    found = _find_methods(java_type, method_name)
-    overloads = [m.declaration for m in found]
-    if signature:
-        wanted = javasource.parse_signature(signature)
-        if wanted is None:
-            return {"error": f"cannot read method_signature '{signature}'; write it like "
-                             "'(I)V' or '(int, java.lang.String)'", "headless": True}
-        found = [m for m in found
-                 if javasource.matches_signature(m, wanted, java_type.type_vars)]
-        if not found:
-            return {"error": f"no overload of '{method_name}' in '{java_type.full_name}' "
-                             f"matches '{signature}'", "overloads": overloads, "headless": True}
+    found = _source_overloads(
+        java_type, _find_methods(java_type, params.get("method_name", "")), params)
     method = found[0]
     starts = javasource.line_starts(source)
     first = javasource.line_of(starts, method.start)
@@ -824,8 +885,8 @@ def _text_xrefs(params: Dict[str, Any], only: Optional[set] = None) -> Dict[str,
     needle = target.full_name
 
     if method_name:
-        members = _find_methods(target, method_name)
-        if members and members[0].is_constructor or method_name == "<init>":
+        members = _source_overloads(target, _find_methods(target, method_name), params)
+        if members and members[0].is_constructor or method_name.startswith("<init>"):
             rx = re.compile(rf"\bnew\s+{full_name}|{full_name}::new\b")
         else:
             needle = members[0].name
@@ -967,6 +1028,7 @@ def _h_xrefs(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
         methods = graph.methods_named(target, method_name)
         if not methods:
             raise _no_such_member("method", method_name, target.name)
+        methods = _graph_overloads(methods, params)
         callers = graph.users_of_methods(methods)
     elif field_name:
         fields = _named(target.fields, field_name)
@@ -999,9 +1061,6 @@ def _need_graph() -> CallGraph:
 def _h_callees(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
     graph = _need_graph()
     method_name = params.get("method_name") or ""
-    signature = params.get("method_signature") or ""
-    if not signature and "(" in method_name:
-        signature = method_name[method_name.index("("):]
     cls = graph.find(params.get("class_name", ""))
     if cls is None:
         raise HeadlessUnavailable(f"class '{params.get('class_name', '')}' not found — "
@@ -1009,16 +1068,7 @@ def _h_callees(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
     methods = graph.methods_named(cls, method_name.split("(", 1)[0].strip())
     if not methods:
         raise _no_such_member("method", method_name, cls.name)
-    overloads = [m.signature for m in methods]
-    if signature:
-        wanted = javasource.parse_signature(signature)
-        if wanted is None:
-            return {"error": f"cannot read method_signature '{signature}'; write it like "
-                             "'(I)V' or '(int, java.lang.String)'"}
-        methods = [m for m in methods if javasource.signature_matches(m.signature, wanted)]
-        if not methods:
-            return {"error": f"no overload of '{method_name}' matches '{signature}'",
-                    "overloads": overloads}
+    methods = _graph_overloads(methods, params)
     calls: Dict[tuple, Dict[str, Any]] = {}
     complete = True
     for method in methods:
@@ -1252,7 +1302,7 @@ _LIBRARY_PREFIXES = (
 
 
 def _is_likely_library(package: str) -> bool:
-    return any(package.startswith(prefix) for prefix in _LIBRARY_PREFIXES)
+    return f"{package}.".startswith(_LIBRARY_PREFIXES)
 
 
 def _h_package_tree(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
@@ -1394,10 +1444,19 @@ def _h_cache_stats(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, An
 
 
 def _h_cache_clear(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
-    cache = _cache_dir()
-    if cache.exists():
-        shutil.rmtree(cache, ignore_errors=True)
-    return {"status": "cleared", "headless": True, "note": "headless decompile cache cleared"}
+    if not configured():
+        return {"error": "no headless APK is set, so there is no cache to clear"}
+    if not _decompile_lock.acquire(blocking=False):
+        return {"error": "a decompile is running; clear the cache when jadx_mode says it is done"}
+    try:
+        cache = _cache_dir()
+        if cache.exists():
+            shutil.rmtree(cache, ignore_errors=True)
+        if cache.exists():
+            return {"error": f"could not delete all of {cache}"}
+    finally:
+        _decompile_lock.release()
+    return {"status": "cleared", "note": "the next headless call decompiles the APK again"}
 
 
 _GET_HANDLERS = {
@@ -1429,9 +1488,6 @@ _GET_HANDLERS = {
 _POST_HANDLERS = {
     "cache-clear": _h_cache_clear,
 }
-# Kept as aliases for callers/tests that used the old spelling.
-_POST_HANDLERS["clear-cache"] = _h_cache_clear
-_GET_HANDLERS.setdefault("clear-cache", _h_cache_clear)
 
 
 def _handle_sync(endpoint: str, params: Dict[str, Any], post: bool) -> Dict[str, Any]:
@@ -1441,6 +1497,8 @@ def _handle_sync(endpoint: str, params: Dict[str, Any], post: bool) -> Dict[str,
     handlers = _POST_HANDLERS if post else _GET_HANDLERS
     if post and endpoint not in _POST_HANDLERS:
         return gui_required(endpoint)
+    if endpoint == "cache-clear":       # must not decompile the APK first
+        return {**_h_cache_clear(params, {}), "headless": True}
 
     with _state_lock:
         active = _runtime.get("apk") or os.environ.get(APK_ENV) or None
@@ -1469,7 +1527,7 @@ def _handle_sync(endpoint: str, params: Dict[str, Any], post: bool) -> Dict[str,
     try:
         result = handler(params or {}, info)
     except HeadlessUnavailable as exc:
-        return {"error": str(exc), "headless": True}
+        return {"error": str(exc), **exc.details, "headless": True}
     if isinstance(result, dict):
         result.setdefault("headless", True)
     return result

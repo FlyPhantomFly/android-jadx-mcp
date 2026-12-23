@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Example: drive jadx-mcp-server from any OpenAI-compatible chat endpoint.
+Example: drive android-jadx-mcp from any OpenAI-compatible chat endpoint.
 
 MCP-aware desktop apps (Claude Desktop, Cherry Studio, LM Studio) speak MCP
 directly. Everything else - OpenRouter, LiteLLM, vLLM, Ollama's OpenAI layer,
@@ -59,7 +59,7 @@ DEFAULT_MODEL = "gpt-4o-mini"
 
 SYSTEM_PROMPT = (
     "You are a reverse-engineering assistant working with JADX MCP tools that "
-    "read a live jadx-gui project. Answer from tool output instead of guessing: "
+    "read a decompiled Android app. Answer from tool output instead of guessing: "
     "list packages or search for classes first, then read the source of the "
     "classes that matter. Kotlin metadata annotations are already stripped from "
     "the source you receive. Keep answers short and name the classes and methods "
@@ -193,7 +193,7 @@ async def run(args: argparse.Namespace) -> int:
 
 def parse_args(argv: List[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Drive jadx-mcp-server from any OpenAI-compatible chat endpoint.",
+        description="Drive android-jadx-mcp from any OpenAI-compatible chat endpoint.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--mcp-url", default=os.environ.get("JADX_MCP_URL", DEFAULT_MCP_URL),

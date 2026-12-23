@@ -1,6 +1,6 @@
 ---
 name: Performance Issue
-about: Report performance problems with the JADX-MCP-SERVER
+about: Report performance problems with android-jadx-mcp
 title: '[PERFORMANCE] '
 labels: performance
 assignees: ''
@@ -10,10 +10,11 @@ assignees: ''
 A clear and concise description of the performance issue you're experiencing.
 
 ### Environment
-- JADX Version: [e.g. 1.4.7]
-- Server Version: [e.g. 1.0.2]
+- jadx version: [e.g. 1.5.7]
+- Backend: [headless, or JADX-GUI with plugin version, e.g. 6.5.0]
+- android-jadx-mcp version: [printed at startup, e.g. 1.0.0]
 - OS: [e.g. Windows 11, macOS 14.4, Ubuntu 24.04]
-- Java Version: [e.g. OpenJDK 17.0.8]
+- Java Version: [e.g. OpenJDK 21]
 - System Specifications: [e.g. CPU, RAM, etc.]
 
 ### Steps to Reproduce

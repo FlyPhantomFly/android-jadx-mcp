@@ -11,7 +11,32 @@ License: See LICENSE file
 from src.server.config import get_from_jadx
 from src.PaginationUtils import PaginationUtils
 import xml.etree.ElementTree as ET
-from typing import Dict, List
+from typing import List, Optional
+
+
+_ANDROID = "{http://schemas.android.com/apk/res/android}"
+
+
+def _exported(element: ET.Element, target_sdk: int) -> Optional[bool]:
+    """Whether other apps can reach a component; None when a resource decides it."""
+    value = element.get(f"{_ANDROID}exported", "").strip().lower()
+    if value in ("true", "false"):
+        return value == "true"
+    if value:
+        return None
+    if element.tag == "provider":
+        return target_sdk < 17      # the default changed in Android 4.2
+    return element.find("intent-filter") is not None
+
+
+def _target_sdk(root: ET.Element) -> int:
+    """targetSdkVersion, by Android's rules: it defaults to the minimum, and that to 1."""
+    uses_sdk = root.find("uses-sdk")
+    for name in ("targetSdkVersion", "minSdkVersion"):
+        value = uses_sdk.get(_ANDROID + name) if uses_sdk is not None else None
+        if value:
+            return int(value) if value.isdigit() else 10_000    # a preview's code name
+    return 1
 
 
 async def get_android_manifest() -> dict:
@@ -42,49 +67,50 @@ async def get_manifest_component(component_type: str, only_exported: bool = Fals
     MCP Tool: get_manifest_component
     Description: Extracts specific component data (activity/provider/service/receiver) from AndroidManifest.xml
     """
+    supported_types = ["activity", "provider", "receiver", "service"]
+    if component_type not in supported_types:
+        return {
+            "error": f"Unsupported component type: {component_type}, exact match required",
+            "supported_types": supported_types
+        }
+
     manifest_data = await get_android_manifest()
+    if manifest_data.get("error"):
+        return manifest_data
     manifest_xml = manifest_data.get("content", "")
     if not manifest_xml:
         return {"error": "AndroidManifest.xml content is empty, no data to parse"}
 
-    supported_types = {"activity", "provider", "service", "receiver"}
-    ALIAS_MAP = {"activity": ["activity-alias"]}
-    if component_type not in supported_types:
-        return {
-            "error": f"Unsupported component type: {component_type}, exact match required",
-            "supported_types": list(supported_types)
-        }
-
     try:
         ET.register_namespace("android", "http://schemas.android.com/apk/res/android")
         root = ET.fromstring(manifest_xml)
+        target_sdk = _target_sdk(root)
         component_xml_list: List[str] = []
-        target_tags = [component_type] + ALIAS_MAP.get(component_type, [])
-        for tag in target_tags:
-            for component_elem in root.iter(tag):
-                component_xml = ET.tostring(component_elem, encoding="utf-8", short_empty_elements=True).decode("utf-8")
-                component_xml = component_xml.replace('xmlns:android="http://schemas.android.com/apk/res/android"', '')
-                if not only_exported:
-                    component_xml_list.append(component_xml)
+        unresolved = 0
+        tags = [component_type] + (["activity-alias"] if component_type == "activity" else [])
+        for tag in tags:
+            for element in root.iter(tag):
+                exported = _exported(element, target_sdk)
+                if only_exported and exported is False:
                     continue
-                exported_attr = component_elem.attrib.get("{http://schemas.android.com/apk/res/android}exported", "").lower()
-                has_intent_filter = len(component_elem.findall(".//intent-filter")) > 0
-                if exported_attr == "true":
-                    is_exported = True
-                elif exported_attr == "false":
-                    is_exported = False
-                else:
-                    # Android's implicit default: exported when the component
-                    # declares an intent filter.
-                    is_exported = has_intent_filter
-                if is_exported:
-                    component_xml_list.append(component_xml)
-        return {
+                unresolved += exported is None
+                xml = ET.tostring(element, encoding="unicode", short_empty_elements=True)
+                component_xml_list.append(
+                    xml.replace('xmlns:android="http://schemas.android.com/apk/res/android"', ''))
+        result = {
             "component_type": component_type,
             "only_exported": only_exported,
             "count": len(component_xml_list),
             "components": component_xml_list
         }
+        application = root.find("application")
+        permission = application.get(f"{_ANDROID}permission") if application is not None else None
+        if permission:
+            result["application_permission"] = permission
+        if only_exported and unresolved:
+            result["note"] = (f"{unresolved} of these set 'exported' from a resource; look it up "
+                              "to see whether they really are.")
+        return result
 
     except ET.ParseError as e:
         return {"error": f"AndroidManifest.xml parse failed: {str(e)}"}

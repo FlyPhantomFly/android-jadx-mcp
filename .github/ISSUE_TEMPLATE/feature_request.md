@@ -1,6 +1,6 @@
 ---
 name: Feature Request
-about: Suggest a new feature or enhancement for the JADX-MCP-SERVER
+about: Suggest a new feature or enhancement for android-jadx-mcp
 title: '[FEATURE] '
 labels: enhancement
 assignees: ''

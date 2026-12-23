@@ -6,13 +6,14 @@ description: Read and annotate a decompiled Android app through the jadx MCP ser
 # Using the jadx MCP server
 
 If the tools are missing, the server is off by default. Ask the user to start the session
-with `claude --mcp-config ~/.claude/mcp/jadx.json`, or to enable `jadx` in opencode. Never
+with `claude --mcp-config <file with the jadx server>`, or to enable `jadx` in opencode. Never
 load `jadx` and `rdx` together.
 
 ## 1. Find out which backend you have
 
 - **`jadx_mode` is listed:** the headless build. With JADX-GUI closed, call
-  `headless_set_apk("/abs/path.apk")`, then poll `jadx_mode` until `ready` or `failed`.
+  `headless_set_apk("/abs/path.apk")`, then poll `jadx_mode` until `state` is `ready` or
+  `failed`. `gui_plugin_reachable` says whether JADX-GUI is open.
 - **`jadx_mode` is not listed:** this is the older upstream server, GUI only. JADX-GUI must
   be open with the APK loaded and the `jadx-ai-mcp` plugin on port 8650.
 
@@ -21,15 +22,16 @@ check the package name.
 
 ## 2. Read results defensively
 
-- Failures arrive as a normal result holding an `error` key. Check for it every time.
+- Failures are flagged as tool errors and hold an `error` key. The older upstream server
+  returns them as normal results, so check for the key there every time.
 - For list tools, check `pagination.has_more` and continue from `next_offset`. `count=0`
   means all, which can be huge; pass an explicit `count` (maximum 10000). The older
   upstream server returns only 100 for `count=0`.
 - `get_manifest_component(only_exported=True)` on the older upstream server misses
   components that say `exported="true"` but have no intent filter. There, fetch with
   `only_exported=False` and read the attribute yourself.
-- "AndroidManifest.xml content is empty" from that tool can also mean the plugin is
-  unreachable. Call `get_android_manifest` to see the real error.
+- If a manifest result has `application_permission`, it guards every component that does not
+  name its own.
 - An HTTP 404 from `add_comment` or `list_comments` means the installed plugin is older
   than the server (6.4.1 has no comment endpoints).
 
@@ -59,14 +61,16 @@ do not read a missing body as an empty method.
    the two structure tools above, always read the headless decompile: call `headless_set_apk`
    first even when JADX-GUI is open, and expect original names, not GUI renames.
 
-Avoid `get_main_application_classes_code` without a small `count`; it can fill the context.
+`get_main_application_classes_code` returns 10 classes a page; ask for fewer if they are large.
 If decompiled Java looks wrong, compare `get_smali_of_class`; bytecode is ground truth.
 
 ## 4. Changing the project
 
 Renames and comments modify the user's JADX project. Make them when asked to annotate or
 deobfuscate, not as a side effect of reading. `rename_method` without `class_name` is not
-scoped to one class, so always pass it. After a rename, use the new name. For a line
+scoped to one class, so always pass it. After a rename, use the new name;
+JADX-GUI applies it in the background, so retry after a second if it is not found. If comments "did not render" or renames never show, JADX-GUI is
+serving its old disk cache: tell the user to set its code cache mode to memory and reopen the app. For a line
 comment, take the number from `get_class_source(with_line_numbers=True)` and re-read after
 each comment, since lines shift.
 

@@ -1,5 +1,7 @@
+"""Version and startup banner."""
 
-### print banner
+# The only place the version is written; pyproject.toml reads it from here.
+VERSION = "1.0.0"
 
 def jadx_mcp_server_banner() -> str:
     """
@@ -11,7 +13,7 @@ def jadx_mcp_server_banner() -> str:
     Note:
         Displayed on server startup if terminal supports Unicode characters
     """
-    return """
+    return f"""
                 ░█████    ░███    ░███████   ░██    ░██       ░███    ░██████   ░███     ░███   ░██████  ░█████████  
                   ░██    ░██░██   ░██   ░██   ░██  ░██       ░██░██     ░██     ░████   ░████  ░██   ░██ ░██     ░██ 
                   ░██   ░██  ░██  ░██    ░██   ░██░██       ░██  ░██    ░██     ░██░██ ░██░██ ░██        ░██     ░██ 
@@ -24,6 +26,6 @@ def jadx_mcp_server_banner() -> str:
             
             Author         -> Jafar Pathan (zinja-coder@github)
             For Issues     -> https://github.com/FlyPhantomFly/android-jadx-mcp
-            Server Version -> v6.5.0
+            Server Version -> v{VERSION} (based on jadx-mcp-server v6.5.0)
             
           """

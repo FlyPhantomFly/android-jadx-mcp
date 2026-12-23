@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.10"
-# dependencies = [ "fastmcp>=3.0.2", "httpx" ]
+# dependencies = [ "fastmcp>=4.1.8,<5", "httpx>=0.28.1" ]
 # ///
 
 """
@@ -10,6 +10,7 @@ See the file 'LICENSE' for copying permission
 """
 
 import argparse
+import asyncio
 import logging
 import os
 import sys
@@ -37,12 +38,18 @@ for _var in _PROXY_VARS:
             os.environ[_var] = _clean
         if not _clean:
             del os.environ[_var]
-from fastmcp import FastMCP, Context
-from src.banner import jadx_mcp_server_banner
-from src.server import config, tools
+from fastmcp import Context, FastMCP
+from fastmcp.server.middleware import Middleware
+from fastmcp.tools import ToolResult
+
+from src.banner import VERSION, jadx_mcp_server_banner
+from src.server import config, headless, tools
+from src.server.tools import (  # noqa: F401 (reached as tools.<module> below)
+    class_tools, comment_tools, debug_tools, refactor_tools, resource_tools, search_tools, xrefs_tools,
+)
 
 # Initialize MCP Server
-mcp = FastMCP("JADX-AI-MCP Plugin Reverse Engineering Server")
+mcp = FastMCP("JADX-AI-MCP Plugin Reverse Engineering Server", version=VERSION)
 
 # Bootstrap logger — always writes to stderr to keep stdout clean for stdio transport
 logger = logging.getLogger("jadx-mcp-server.bootstrap")
@@ -53,37 +60,29 @@ if not logger.handlers:
 logger.setLevel(logging.INFO)
 logger.propagate = False
 
-# Import and register ALL tools using correct FastMCP pattern
-from src.server.tools.class_tools import (
-    fetch_current_class, get_selected_text, get_class_source,
-    get_all_classes, get_methods_of_class, get_fields_of_class, get_smali_of_class,
-    get_main_application_classes_names, get_main_application_classes_code, get_main_activity_class,
-    get_package_tree, get_cache_stats, clear_cache
-)
-from src.server.tools.search_tools import (
-    get_method_by_name, search_method_by_name, search_classes_by_keyword,
-    grep_code, search_string_literals, get_class_hierarchy, get_callees
-)
-from src.server.tools.resource_tools import (
-    get_manifest_component, get_android_manifest, get_strings, get_all_resource_file_names,
-    get_resource_file
-)
-from src.server.tools.refactor_tools import (
-    rename_class, rename_method, rename_field, rename_package, rename_variable
-)
-from src.server.tools.comment_tools import (
-    add_comment, list_comments
-)
-from src.server.tools.debug_tools import (
-    debug_get_stack_frames, debug_get_threads, debug_get_variables
-)
-from src.server.tools.xrefs_tools import (
-    get_xrefs_to_class, get_xrefs_to_method, get_xrefs_to_field
-)
+# "readOnlyHint" lets a client run a tool without asking; "destructiveHint" marks the ones
+# that change the user's JADX project or delete the cache.
+_READ = {"readOnlyHint": True, "openWorldHint": False}
+_WRITE = {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False}
+_LOAD = {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}
 
 
-# CORRECT REGISTRATION PATTERN for FastMCP
-@mcp.tool()
+class _FlagErrors(Middleware):
+    """Mark results holding an 'error' as failed, so clients need not look inside them."""
+
+    async def on_call_tool(self, context, call_next):
+        result = await call_next(context)
+        data = getattr(result, "structured_content", None)
+        if isinstance(data, dict) and data.get("error"):
+            return ToolResult(content=result.content, structured_content=data,
+                              meta=result.meta, is_error=True)
+        return result
+
+
+mcp.add_middleware(_FlagErrors())
+
+
+@mcp.tool(annotations=_READ)
 async def fetch_current_class(slim: bool = True) -> dict:
     """Fetch the currently selected class and its code from the JADX-GUI plugin.
 
@@ -92,13 +91,13 @@ async def fetch_current_class(slim: bool = True) -> dict:
     return await tools.class_tools.fetch_current_class(slim)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def get_selected_text() -> dict:
     """Returns the currently selected text in the decompiled code view."""
     return await tools.class_tools.get_selected_text()
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def get_method_by_name(class_name: str, method_name: str, method_signature: str | None = None, slim: bool = True) -> dict:
     """Fetch the source code of a method from a specific class.
 
@@ -106,13 +105,16 @@ async def get_method_by_name(class_name: str, method_name: str, method_signature
     return await tools.search_tools.get_method_by_name(class_name, method_name, method_signature, slim)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def get_all_classes(offset: int = 0, count: int = 0) -> dict:
-    """Returns a list of all classes in the project with pagination support."""
+    """Returns a list of all classes in the project with pagination support.
+
+    count=0 returns every name, which is thousands of lines for most apps; start with
+    get_package_tree, or pass a count."""
     return await tools.class_tools.get_all_classes(offset, count)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def get_class_source(class_name: str, with_line_numbers: bool = False, slim: bool = True) -> dict:
     """Fetch the Java source of a specific class.
 
@@ -126,20 +128,20 @@ async def get_class_source(class_name: str, with_line_numbers: bool = False, sli
     return await tools.class_tools.get_class_source(class_name, with_line_numbers, slim)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def search_method_by_name(method_name: str, ctx: Context = None) -> dict:
     """Search for a method name across all classes."""
     report_progress = ctx.report_progress if ctx else None
     return await tools.search_tools.search_method_by_name(method_name, report_progress=report_progress)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def get_methods_of_class(class_name: str) -> dict:
     """List all method names in a class."""
     return await tools.class_tools.get_methods_of_class(class_name)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def search_classes_by_keyword(
     search_term: str,
     package: str = "",
@@ -194,65 +196,70 @@ async def search_classes_by_keyword(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def get_fields_of_class(class_name: str) -> dict:
     """List all field names in a class."""
     return await tools.class_tools.get_fields_of_class(class_name)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def get_smali_of_class(class_name: str) -> dict:
     """Fetch the smali representation of a class."""
     return await tools.class_tools.get_smali_of_class(class_name)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def get_manifest_component(component_type: str, only_exported: bool = False) -> dict:
     """Retrieve specified component data from AndroidManifest.xml, support filter exported components.
-    Support standard Android components: activity, provider, service, receiver."""
+    Support standard Android components: activity, provider, service, receiver.
+
+    When the application itself requires a permission, it is returned as
+    application_permission and applies to every component without its own."""
     return await tools.resource_tools.get_manifest_component(component_type, only_exported)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def get_android_manifest() -> dict:
     """Retrieve and return the AndroidManifest.xml content."""
     return await tools.resource_tools.get_android_manifest()
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def get_strings(offset: int = 0, count: int = 0) -> dict:
     """Retrieve contents of strings.xml files."""
     return await tools.resource_tools.get_strings(offset, count)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def get_all_resource_file_names(offset: int = 0, count: int = 0) -> dict:
     """Retrieve all resource files names."""
     return await tools.resource_tools.get_all_resource_file_names(offset, count)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def get_resource_file(resource_name: str) -> dict:
     """Retrieve resource file content."""
     return await tools.resource_tools.get_resource_file(resource_name)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def get_main_application_classes_names() -> dict:
     """Fetch main application classes' names from Manifest package."""
     return await tools.class_tools.get_main_application_classes_names()
 
 
-@mcp.tool()
-async def get_main_application_classes_code(offset: int = 0, count: int = 0, slim: bool = True) -> dict:
-    """Fetch main application classes' code with pagination.
+@mcp.tool(annotations=_READ)
+async def get_main_application_classes_code(offset: int = 0, count: int = 10, slim: bool = True) -> dict:
+    """Fetch main application classes' code with pagination, 10 classes at a time.
+
+    count=0 returns all of them at once, which can be millions of characters.
 
     Kotlin compiler metadata is stripped from every class by default; pass
     slim=False for raw dumps."""
     return await tools.class_tools.get_main_application_classes_code(offset, count, slim)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def get_main_activity_class(slim: bool = True) -> dict:
     """Fetch the main activity class from AndroidManifest.xml.
 
@@ -260,31 +267,34 @@ async def get_main_activity_class(slim: bool = True) -> dict:
     return await tools.class_tools.get_main_activity_class(slim)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def get_package_tree() -> dict:
     """Get all packages in the APK sorted by class count. Shows total_classes, total_packages, and per-package name, class_count, is_likely_library. Use this first to understand the APK structure before searching."""
     return await tools.class_tools.get_package_tree()
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def get_cache_stats() -> dict:
     """Get decompilation cache statistics: hits, misses, hit_rate, cached_classes, compressed_mb, compression_ratio."""
     return await tools.class_tools.get_cache_stats()
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE)
 async def clear_cache() -> dict:
     """Clear the decompilation source cache and reset counters. Use when switching APKs or to free memory."""
     return await tools.class_tools.clear_cache()
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE)
 async def rename_class(class_name: str, new_name: str) -> dict:
-    """Renames a specific class."""
+    """Renames a specific class.
+
+    JADX-GUI applies renames in the background. If the new name is not found straight
+    afterwards, wait a second and try again."""
     return await tools.refactor_tools.rename_class(class_name, new_name)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE)
 async def rename_method(
     method_name: str,
     new_name: str,
@@ -297,25 +307,25 @@ async def rename_method(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE)
 async def rename_field(class_name: str, field_name: str, new_name: str) -> dict:
     """Renames a specific field."""
     return await tools.refactor_tools.rename_field(class_name, field_name, new_name)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE)
 async def rename_package(old_package_name: str, new_package_name: str) -> dict:
     """Renames a package and all its classes."""
     return await tools.refactor_tools.rename_package(old_package_name, new_package_name)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE)
 async def rename_variable(class_name: str, method_name: str, variable_name: str, new_name: str, reg: str | None = None, ssa: str | None = None) -> dict:
     """Renames a specific variable in a method."""
     return await tools.refactor_tools.rename_variable(class_name, method_name, variable_name, new_name, reg, ssa)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_WRITE)
 async def add_comment(
     class_name: str,
     comment: str,
@@ -357,7 +367,7 @@ async def add_comment(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def list_comments(class_name: str = "") -> dict:
     """List the comments already stored in the project, optionally filtered to one class.
 
@@ -367,41 +377,44 @@ async def list_comments(class_name: str = "") -> dict:
     return await tools.comment_tools.list_comments(class_name)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def debug_get_stack_frames() -> dict:
     """Get current stack frames (call stack)."""
     return await tools.debug_tools.debug_get_stack_frames()
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def debug_get_threads() -> dict:
     """Get all threads in the debugged process."""
     return await tools.debug_tools.debug_get_threads()
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def debug_get_variables() -> dict:
     """Get current variables when process is suspended."""
     return await tools.debug_tools.debug_get_variables()
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def get_xrefs_to_class(class_name: str, offset: int = 0, count: int = 20) -> dict:
     """Find all references to a class."""
     return await tools.xrefs_tools.get_xrefs_to_class(class_name, offset, count)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def get_xrefs_to_method(
     class_name: str, method_name: str, offset: int = 0, count: int = 20
 ) -> dict:
-    """Find all references to a method."""
+    """Find all references to a method.
+
+    Overloads are combined. In headless mode, method_name may carry a signature to pick one,
+    such as 'load(I)V' or 'load(int, java.lang.String)'."""
     return await tools.xrefs_tools.get_xrefs_to_method(
         class_name, method_name, offset, count
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def get_xrefs_to_field(
     class_name: str, field_name: str, offset: int = 0, count: int = 20
 ) -> dict:
@@ -411,7 +424,7 @@ async def get_xrefs_to_field(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def grep_code(
     pattern: str, regex: bool = False, case_sensitive: bool = False, package: str = "",
     context: int = 1, offset: int = 0, count: int = 50
@@ -429,7 +442,7 @@ async def grep_code(
         pattern, regex, case_sensitive, package, context, offset, count)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def search_string_literals(
     pattern: str, regex: bool = False, case_sensitive: bool = False, package: str = "",
     offset: int = 0, count: int = 50
@@ -446,7 +459,7 @@ async def search_string_literals(
         pattern, regex, case_sensitive, package, offset, count)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def get_class_hierarchy(
     class_name: str, transitive: bool = True, offset: int = 0, count: int = 100
 ) -> dict:
@@ -462,7 +475,7 @@ async def get_class_hierarchy(
     return await tools.search_tools.get_class_hierarchy(class_name, transitive, offset, count)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def get_callees(
     class_name: str, method_name: str, method_signature: str | None = None,
     offset: int = 0, count: int = 100
@@ -478,9 +491,12 @@ async def get_callees(
         class_name, method_name, method_signature, offset, count)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ)
 async def jadx_mode() -> dict:
     """Report which backend is active: live JADX-GUI plugin or headless fallback.
+
+    'gui_plugin_reachable' says whether JADX-GUI answers right now, and 'mode' which backend
+    served the last call. In headless mode, poll 'state' until it is ready or failed.
 
     Headless mode activates automatically when the JADX-GUI plugin is
     unreachable and an APK is set — via the headless_set_apk tool (any APK,
@@ -488,11 +504,16 @@ async def jadx_mode() -> dict:
     APK is decompiled once with the jadx CLI into a cache and served from
     disk. Tools that need the live GUI (current-class, selected-text, smali,
     rename, debug, comments) say so explicitly in headless mode."""
-    from src.server import headless
-    return headless.mode_report()
+    reachable = await asyncio.to_thread(config.plugin_reachable)
+    report = headless.mode_report()
+    report["gui_plugin_reachable"] = reachable
+    if report["mode"] == "unknown":
+        report["mode"] = "gui" if reachable else "headless"
+        report["detail"] = "no call made yet; this backend would serve the next one"
+    return report
 
 
-@mcp.tool()
+@mcp.tool(annotations=_LOAD)
 async def headless_set_apk(apk_path: str, refresh: bool = False) -> dict:
     """Point the headless fallback at any APK and start its decompile.
 
@@ -501,8 +522,6 @@ async def headless_set_apk(apk_path: str, refresh: bool = False) -> dict:
     tree. Returns immediately — check jadx_mode for progress. Re-call with
     the same APK to retry after a failure, with refresh=True to force a
     fresh decompile."""
-    import asyncio
-    from src.server import headless
     return await asyncio.to_thread(headless.set_apk, apk_path, refresh)
 
 
@@ -554,31 +573,25 @@ def main():
         )
 
     # Banner & Health Check — always logs to stderr to keep stdout clean for stdio transport
-    try:
-        logger.info(jadx_mcp_server_banner())
-    except Exception:
-        logger.info(
-            "[JADX AI MCP Server] v6.5.0 | MCP Port: %s | JADX Host: %s | JADX Port: %s",
-            args.port,
-            args.jadx_host,
-            args.jadx_port,
-        )
+    logger.info(jadx_mcp_server_banner())
 
     logger.info("Testing JADX AI MCP Plugin connectivity...")
     result = config.health_ping()
     logger.info("Health check result: %s", result)
 
-    # Run Server
-    if args.http:
-        mcp.run(transport="streamable-http", host=args.host, port=args.port)
-    else:
-        # StdIO transport must keep stdout reserved for MCP frames.
-        # FastMCP's startup banner can pollute stdio MCP handshakes in some clients.
-        # Keep banner disabled for deterministic stdio initialization (issue #60).
-        try:
+    try:
+        if args.http:
+            # Refuse other Host and Origin headers on a local bind, so that a web page
+            # cannot reach the server through the user's browser.
+            mcp.run(transport="streamable-http", host=args.host, port=args.port,
+                    host_origin_protection="auto")
+        else:
+            # StdIO transport must keep stdout reserved for MCP frames.
+            # FastMCP's startup banner can pollute stdio MCP handshakes in some clients.
+            # Keep banner disabled for deterministic stdio initialization (issue #60).
             mcp.run(show_banner=False)
-        except KeyboardInterrupt:
-            logger.info("JADX MCP server interrupted; exiting cleanly")
+    except KeyboardInterrupt:
+        logger.info("JADX MCP server interrupted; exiting cleanly")
 
 
 if __name__ == "__main__":

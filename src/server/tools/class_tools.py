@@ -183,13 +183,13 @@ async def get_main_application_classes_names() -> dict:
     return await get_from_jadx("main-application-classes-names")
 
 
-async def get_main_application_classes_code(offset: int = 0, count: int = 0, slim: bool = True) -> dict:
+async def get_main_application_classes_code(offset: int = 0, count: int = 10, slim: bool = True) -> dict:
     """
     Fetch main application classes' code with pagination.
 
     Args:
         offset: Starting index for pagination (default: 0)
-        count: Number of classes to return (0 = all, default: 0)
+        count: Number of classes to return (default: 10, 0 = all)
         slim: Strip Kotlin compiler metadata (@Metadata / @DebugMetadata) from each
               class (default: True). Line counting inside every returned class is
               preserved. Use slim=False for raw dumps

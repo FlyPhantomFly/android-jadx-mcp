@@ -144,7 +144,7 @@ class ClassTests(GraphBase):
 class NewToolTests(GraphBase):
     async def call(self, tool, **params):
         async with Client(jadx_mcp_server.mcp) as client:
-            result = (await client.call_tool(tool, params)).structured_content
+            result = (await client.call_tool(tool, params, raise_on_error=False)).structured_content
         return result
 
     async def test_callees(self):

@@ -20,6 +20,7 @@ Author: Jafar Pathan (zinja-coder@github)
 License: See LICENSE file
 """
 
+import re
 from typing import Any, Iterator, Optional, Tuple
 
 __all__ = ["SLIM_MARKER", "SOURCE_KEYS", "slim_source", "slim_payload"]
@@ -27,6 +28,9 @@ __all__ = ["SLIM_MARKER", "SOURCE_KEYS", "slim_source", "slim_payload"]
 #: Kotlin compiler metadata annotations, by simple name. `<pkg>.<name>(...)`
 #: with one of these names is stripped; every other annotation is left alone.
 _METADATA_NAMES = frozenset({"Metadata", "DebugMetadata"})
+
+#: Arguments only Kotlin's own @Metadata has, to tell it from an app annotation of that name.
+_KOTLIN_ARGUMENT_RX = re.compile(r"\b(?:mv|bv|d1|d2|k|xi)\s*=")
 
 #: Stands in for a stripped annotation so the code around it keeps its shape.
 SLIM_MARKER = '/*[slimmed: Kotlin metadata]*/'
@@ -159,7 +163,11 @@ def _metadata_spans(code: str) -> Iterator[Tuple[int, int]]:
             if call_end is None:
                 i += 1
             else:
-                yield i, call_end
+                name = code[i + 1:name_end]
+                if name != "Metadata" and not name.endswith(".Metadata") \
+                        or name == "kotlin.Metadata" \
+                        or _KOTLIN_ARGUMENT_RX.search(code, name_end, call_end):
+                    yield i, call_end
                 i = call_end
         else:
             i += 1

@@ -23,6 +23,8 @@ JADX_HTTP_BASE = f"http://{JADX_HOST}:{JADX_PORT}"
 # HTTP read timeouts (seconds) for plugin communication
 JADX_DEFAULT_TIMEOUT = 60.0
 JADX_SEARCH_TIMEOUT = 3600.0
+# Only asks whether the plugin is there, so a hung one must not hold up startup.
+JADX_HEALTH_TIMEOUT = 3.0
 
 # Logging Setup
 logger = logging.getLogger("jadx-mcp-server")
@@ -37,7 +39,8 @@ logger.propagate = False
 def _rebuild_jadx_http_base():
     """Rebuild the base URL used for all requests to the JADX plugin."""
     global JADX_HTTP_BASE
-    JADX_HTTP_BASE = f"http://{JADX_HOST}:{JADX_PORT}"
+    host = f"[{JADX_HOST}]" if ":" in JADX_HOST and not JADX_HOST.startswith("[") else JADX_HOST
+    JADX_HTTP_BASE = f"http://{host}:{JADX_PORT}"
 
 
 def set_jadx_host(host: str):
@@ -78,16 +81,25 @@ def health_ping() -> Union[str, Dict[str, Any]]:
         Union[str, Dict[str, Any]]: Success message or error dictionary
 
     Note:
-        Performs synchronous HTTP health check with 60-second timeout
+        Performs a synchronous HTTP health check that gives up after JADX_HEALTH_TIMEOUT
     """
     try:
         with httpx.Client(trust_env=False) as client:
-            resp = client.get(f"{JADX_HTTP_BASE}/health", timeout=60)
+            resp = client.get(f"{JADX_HTTP_BASE}/health", timeout=JADX_HEALTH_TIMEOUT)
             resp.raise_for_status()
             return resp.text
     except Exception as e:
         logger.error(f"Health check failed: {e}")
         return {"error": str(e)}
+
+
+def plugin_reachable() -> bool:
+    """Whether the JADX-GUI plugin answers right now."""
+    try:
+        with httpx.Client(trust_env=False) as client:
+            return client.get(f"{JADX_HTTP_BASE}/health", timeout=JADX_HEALTH_TIMEOUT).is_success
+    except (httpx.HTTPError, httpx.InvalidURL):
+        return False
 
 
 def _record_gui_request(endpoint: str, post: bool = False) -> None:
@@ -184,6 +196,8 @@ async def post_to_jadx(endpoint: str, params: Dict[str, Any] = None) -> Union[st
                 return resp.json()
             except json.JSONDecodeError:
                 return {"response": resp.text}
+    except httpx.HTTPStatusError as e:
+        return {"error": f"HTTP error {e.response.status_code}: {e.response.text}"}
     except (httpx.ConnectError, httpx.ConnectTimeout):
         # Headless fallback for POSTs too (only cache-clear is meaningful
         # headless; everything else returns a gui_required error)

@@ -77,7 +77,7 @@ class SlimSourceTests(unittest.TestCase):
         before = code.split("\n")
         after = slimmed.split("\n")
         self.assertEqual(len(before), len(after))
-        for index, (old, new) in enumerate(zip(before, after), start=1):
+        for index, (old, new) in enumerate(zip(before, after, strict=True), start=1):
             if "@Metadata(" in old:
                 # Replaced in place, so the line keeps its position.
                 self.assertTrue(new.startswith(SLIM_MARKER), f"line {index}: {new!r}")

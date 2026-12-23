@@ -1,6 +1,6 @@
 ---
 name: Question
-about: Ask a question about using or developing with the JADX-MCP-SERVER
+about: Ask a question about using or developing with android-jadx-mcp
 title: '[QUESTION] '
 labels: question
 assignees: ''
@@ -10,8 +10,8 @@ assignees: ''
 State your question clearly and provide as much context as possible.
 
 ### Environment (if relevant)
-- JADX Version: [e.g. 1.4.7]
-- Plugin Version: [e.g. 1.0.2]
+- jadx version: [e.g. 1.5.7]
+- Backend: [headless, or JADX-GUI with plugin version, e.g. 6.5.0]
 - OS: [e.g. Windows 11, macOS 14.4, Ubuntu 24.04]
 
 ### What I've Tried

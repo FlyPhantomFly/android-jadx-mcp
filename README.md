@@ -26,9 +26,12 @@ The fork starts from upstream v6.5.0. I needed it to work without a GUI open, an
 | Listing with `count=0` ("all") | stops at 100 items | returns everything, as documented |
 | `get_manifest_component` with `only_exported` | skips components marked `exported="true"` that have no intent filter | includes them |
 | Tool list in the README | 7 tools missing, 3 under the wrong name | matches the server |
+| A failed call | looks like a success with an `error` inside | flagged as an error, with the same details |
+| `get_main_application_classes_code` by default | 100 classes at once | 10 classes, then pages |
+| HTTP mode | accepts any `Host` and `Origin` | refuses foreign ones on a local address |
 | Agent skills | none | one for using the server, one for working on it |
 
-Everything else behaves as it does upstream, with the same tool names and arguments. The GUI side still uses upstream's [jadx-ai-mcp](https://github.com/zinja-coder/jadx-ai-mcp) plugin, which is not forked.
+Tool names and arguments are otherwise the same as upstream. Reading tools are marked read-only and renames are marked destructive, so a client can ask first where it matters. The GUI side still uses upstream's [jadx-ai-mcp](https://github.com/zinja-coder/jadx-ai-mcp) plugin, which is not forked.
 
 ## Install
 
@@ -45,7 +48,9 @@ It needs Python 3.10 or newer and [uv](https://docs.astral.sh/uv/). You also nee
 | Headless | the [jadx](https://github.com/skylot/jadx/releases) command line, on your `PATH`, and a JDK (11 or newer) | reading, searching and cross-references |
 | JADX-GUI | JADX-GUI with the [jadx-ai-mcp](https://github.com/zinja-coder/jadx-ai-mcp) plugin | all of that, plus smali, renames, comments and the debugger |
 
-Use plugin 6.5.0 or newer. Version 6.4.1 has no comment support, so `add_comment` and `list_comments` fail with it.
+Version 1.x of this server is tested with plugin 6.5.0; use that or newer. Version 6.4.1 has no comment support, so `add_comment` and `list_comments` fail with it.
+
+If comments are refused with "did not render", or renames do not show up in an app you had open before, set JADX-GUI's code cache to memory in its preferences (`"codeCacheMode": "MEMORY"` in `gui.json`). With jadx 1.5.7 and plugin 6.5.0, edits to an app reopened from the disk cache did not take effect.
 
 ## Connect it
 
@@ -161,7 +166,7 @@ To decompile an APK again during a session, call `headless_set_apk` with `refres
 ## Staying safe
 
 - Renames and comments change your open JADX project. Set those tools to ask first in your client.
-- `--http` has no password and no encryption. Leave it on `127.0.0.1`, and use an SSH tunnel to reach it from another machine.
+- `--http` has no password and no encryption. Leave it on `127.0.0.1`, where it also turns away requests that a web page sends through your browser, and use an SSH tunnel to reach it from another machine. Behind a tunnel or proxy with its own hostname, set `FASTMCP_HTTP_ALLOWED_HOSTS='["that.host.name"]'`.
 - The JADX-GUI plugin has no password either. Block port 8650 in your firewall on networks you do not trust.
 - An app can try to steer the assistant through its own strings and class names. Treat what comes out of an APK as data, and use a VM for hostile samples.
 
@@ -182,7 +187,14 @@ This server reads Java-level code. For the rest of the job:
 uv run python -m unittest discover -s tests -t .
 ```
 
-The tests need neither JADX-GUI nor a phone. `test.sh` runs against a live server and renames things in whatever project is open, so use it only with a throwaway one. [CONTRIBUTING.md](CONTRIBUTING.md) covers pull requests, and [SECURITY.md](SECURITY.md) is for reporting vulnerabilities.
+The tests need neither JADX-GUI nor a phone. To try every tool on a real app, run the smoke test:
+
+```bash
+uv run python tests/smoke.py app.apk         # headless
+uv run python tests/smoke.py app.apk --gui   # with the same app open in JADX-GUI
+```
+
+Adding `--edit` to the second one also renames and comments, so use a throwaway project for that. [CONTRIBUTING.md](CONTRIBUTING.md) covers pull requests, and [SECURITY.md](SECURITY.md) is for reporting vulnerabilities.
 
 ## Credits
 

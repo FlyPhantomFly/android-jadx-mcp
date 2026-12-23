@@ -305,7 +305,7 @@ def _descriptor_types(text: str) -> List[str]:
 
 
 def parse_signature(signature: str) -> Optional[Tuple[List[str], Optional[str]]]:
-    """Read '(I)V', 'name(I)V' or '(int, String)' as (parameter types, return type)."""
+    """Read '(I)V', 'name(I)V', '(int, String)' or '(int,String)void' as (parameter types, return type)."""
     at = signature.find("(")
     if at < 0 or ")" not in signature[at:]:
         return None
@@ -314,10 +314,14 @@ def parse_signature(signature: str) -> Optional[Tuple[List[str], Optional[str]]]
     if match:
         returns = _descriptor_types(match.group(2) or "")
         return _descriptor_types(match.group(1)), returns[0] if returns else None
-    if not text.endswith(")"):
+    # Written with type names, optionally followed by the return type as get_callees prints it.
+    inner, _, returns = text[1:].rpartition(")")
+    returns = returns.strip()
+    if ")" in inner or returns and not re.fullmatch(r"[\w$.<>?, ]+(?:\[\])*", returns):
         return None
-    params = split_top_level(text[1:-1])
-    return [_param_type(p) if re.search(r"[\w>\]]\s+[\w$]+$", p) else _erase(p) for p in params], None
+    params = split_top_level(inner)
+    return [_param_type(p) if re.search(r"[\w>\]]\s+[\w$]+$", p) else _erase(p)
+            for p in params], _erase(returns) or None
 
 
 def _same_type(written: str, wanted: str, type_vars: Tuple[str, ...]) -> bool:
@@ -339,7 +343,7 @@ def matches_signature(method: Method, wanted: Tuple[List[str], Optional[str]],
         return False
     if returns and not _same_type(method.returns or "void", returns, type_vars):
         return False
-    return all(_same_type(a, b, type_vars) for a, b in zip(method.params, params))
+    return all(_same_type(a, b, type_vars) for a, b in zip(method.params, params, strict=True))
 
 
 def signature_matches(signature: str, wanted: Tuple[List[str], Optional[str]]) -> bool:

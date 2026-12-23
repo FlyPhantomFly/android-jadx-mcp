@@ -32,7 +32,7 @@ in `search_tools.py`, not `get_from_jadx`.
 
 1. Implement it in the matching `src/server/tools/` module, through `get_from_jadx` or
    `post_to_jadx`. Never write your own httpx call: those helpers set `trust_env=False`.
-2. Register a wrapper with `@mcp.tool()` in `jadx_mcp_server.py`. The **wrapper's**
+2. Register a wrapper with `@mcp.tool(annotations=_READ)`, or `_WRITE` if it changes anything, in `jadx_mcp_server.py`. The **wrapper's**
    docstring and signature are what the model sees; the module docstring is not.
 3. A parameter defaulting to `None` must be typed `X | None`
    (`tests/test_tool_schemas.py` enforces this).
@@ -42,10 +42,12 @@ in `search_tools.py`, not `get_from_jadx`.
 5. A tool returning decompiled source takes `slim: bool = True` and passes the result
    through `slim_payload`. Slimming must never change the line count, because
    `add_comment(line=N)` depends on it.
-6. Return failures as `{"error": ...}` and pass an upstream `error` through unchanged.
+6. Return failures as `{"error": ...}` and pass an upstream `error` through unchanged. The
+   `_FlagErrors` middleware turns them into MCP errors.
 7. Also add the endpoint to `_GET_HANDLERS` or
    `GUI_REQUIRED_ENDPOINTS` in `src/server/headless.py`.
-8. Add a test and update the README tool list. Names must match the registered names.
+8. Add a test, call the tool in `tests/smoke.py`, and update the README tool list. Names must
+   match the registered names.
 
 ## Verify
 
@@ -53,9 +55,16 @@ in `search_tools.py`, not `get_from_jadx`.
 uv run python -m unittest discover -s tests -t .
 ```
 
-Unit tests mock the plugin. `test.sh` drives a live server, but it needs JADX-GUI with
-the DVAC sample open, and it **renames classes and adds comments in that project**. Never
-run it against a project someone is working in.
+Unit tests mock the plugin, so also run every tool on a real app. This needs `jadx` and is
+read-only:
+
+```bash
+uv run python tests/smoke.py app.apk
+```
+
+With JADX-GUI open on the same app, `--gui` tests that backend. `--gui --edit` also **renames a
+class and adds a comment in the open project** and undoes both; never run it against a project
+someone is working in. Lint with `uvx ruff check .`.
 
 Check that the README matches the registered tools:
 
@@ -74,11 +83,12 @@ print("undocumented:", sorted(real - doc), "stale:", sorted(doc - real))
 PY
 ```
 
-## Version bump
+## Release
 
-The version is written in `src/banner.py` and in the fallback log line in
-`jadx_mcp_server.py`. `pyproject.toml` still says `0.1.0`. Change them together, and note
-which plugin version the release needs.
+The version is written once, as `VERSION` in `src/banner.py`; `pyproject.toml` reads it. This
+fork has its own numbers, unrelated to upstream's. After changing it, run `uv lock`, commit, tag
+`vX.Y.Z`, and say in the release notes which plugin version was tested. `gh` picks upstream by
+default here, so always pass `-R FlyPhantomFly/android-jadx-mcp`.
 
 ## Commits
 

@@ -1,9 +1,4 @@
-name: Wheel build & install check
-
-# Regression guard for issue #67: the wheel must ship the whole src/ package,
-# and the console script must run from a clean install. Before the fix in PR #68
-# the wheel contained only jadx_mcp_server.py, so `uv tool install` / `uvx`
-# failed with `ModuleNotFoundError: No module named 'src'`.
+name: Tests and wheel check
 
 on:
   push:
@@ -11,32 +6,48 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
+  tests:
+    name: Tests, Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install uv
+      - name: Unit tests with the locked dependencies
+        run: uv run --locked --python ${{ matrix.python }} python -m unittest discover -s tests -t . -v
+      - name: Lint
+        run: uvx ruff check .
+
+  # Regression guard for upstream issue #67: the wheel must ship the whole src/ package, and
+  # the console script must run from a clean install with the newest allowed dependencies.
   wheel:
     name: Build wheel, verify src/ and entry point
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
-          # Matches .python-version. The project supports >=3.10; add a matrix
-          # here if lower-version coverage is ever needed.
           python-version: "3.13"
-
       - name: Build the wheel
         run: |
           set -euo pipefail
           python -m pip install --upgrade build
           python -m build --wheel
-
       - name: Every module under src/ must be inside the wheel
         shell: bash
         run: |
           set -euo pipefail
-          wheel=$(ls dist/*.whl)
-          echo "wheel: $wheel"
-          listing=$(unzip -Z1 "$wheel")
+          listing=$(unzip -Z1 dist/*.whl)
           missing=0
           while IFS= read -r file; do
             if ! grep -qx "$file" <<< "$listing"; then
@@ -44,26 +55,15 @@ jobs:
               missing=1
             fi
           done < <(find src \( -name '*.py' -o -name '*.java' \) -not -path '*/__pycache__/*' | sort)
-          if [ "$missing" -ne 0 ]; then
-            echo "--- actual wheel contents ---"
-            echo "$listing"
-            exit 1
-          fi
-          echo "OK: all src/*.py modules are present in the wheel"
-
+          [ "$missing" -eq 0 ] || { echo "$listing"; exit 1; }
       - name: Install the wheel into a clean venv and run the entry point
         shell: bash
         run: |
           set -euo pipefail
-          python -m venv "$RUNNER_TEMP/venv-check"
-          "$RUNNER_TEMP/venv-check/bin/pip" install "$(ls dist/*.whl)"
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install dist/*.whl
           cd "$RUNNER_TEMP"   # import must come from the install, not the checkout
-          "$RUNNER_TEMP/venv-check/bin/jadx_mcp_server" --help
-
-      - name: Run unit tests
-        shell: bash
+          "$RUNNER_TEMP/venv/bin/jadx_mcp_server" --help
+      - name: Unit tests with the newest allowed dependencies
         run: |
-          set -euo pipefail
-          python -m venv "$RUNNER_TEMP/venv-test"
-          "$RUNNER_TEMP/venv-test/bin/pip" install -r requirements.txt
-          "$RUNNER_TEMP/venv-test/bin/python" -m unittest discover -s tests -t . -v
+          "$RUNNER_TEMP/venv/bin/python" -m unittest discover -s tests -t .

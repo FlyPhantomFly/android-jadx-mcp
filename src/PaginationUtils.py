@@ -33,7 +33,6 @@ class PaginationUtils:
     """
 
     # Configuration constants
-    DEFAULT_PAGE_SIZE = 100
     MAX_PAGE_SIZE = 10000
     MAX_OFFSET = 1000000
 
@@ -115,12 +114,7 @@ class PaginationUtils:
             response = await fetch_function(endpoint, params)
             if not isinstance(response, dict):
                 return {"error": f"Unexpected response type from {endpoint}: {type(response).__name__}"}
-            if response.get("error"):
-                return response
-
             # Propagate upstream errors instead of silently building empty results
-            if not isinstance(response, dict):
-                return {"error": f"Unexpected response type from {endpoint}: {type(response).__name__}"}
             if response.get("error"):
                 return response
 
@@ -198,28 +192,3 @@ class PaginationUtils:
             result["pagination"]["page_size"] = pagination_info.get("page_size", 0)
 
         return result
-
-    @staticmethod
-    def create_page_based_tool(base_func: Callable) -> Callable:
-        """
-        Decorator to create page-based versions of offset-based functions.
-
-        Args:
-            base_func: Async function that uses offset-based pagination
-
-        Returns:
-            Callable: Wrapped function that accepts page numbers instead
-
-        Example:
-            @create_page_based_tool
-            async def get_classes_by_page(page=1, page_size=100):
-                # Automatically converts to offset-based call
-                pass
-        """
-        async def page_wrapper(page: int = 1, page_size: int = PaginationUtils.DEFAULT_PAGE_SIZE, **kwargs) -> dict:
-            page = max(1, page)
-            page_size = max(1, min(page_size, PaginationUtils.MAX_PAGE_SIZE))
-            offset = (page - 1) * page_size
-            return await base_func(offset=offset, count=page_size, **kwargs)
-
-        return page_wrapper
