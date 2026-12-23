@@ -84,6 +84,8 @@ class HeadlessTestBase(unittest.TestCase):
             patch.object(headless, "CACHE_ROOT", self.tmp / "cache"),
             patch.object(headless, "_cache_dir", lambda: self.proj),
             patch.object(headless, "_decompile_locked", lambda: {"apk": "demo.apk", "classes": 2}),
+            # Never start the machine's real jadx and Java from a unit test.
+            patch.object(headless.callgraph, "ensure", lambda *_: "unavailable: unit test"),
         ]
         for patcher in self._patches:
             patcher.start()

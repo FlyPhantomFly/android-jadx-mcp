@@ -24,5 +24,9 @@ include = ["src", "src.*"]
 # from the wheel again (see issue #67).
 namespaces = true
 
+[tool.setuptools.package-data]
+# Run from source by callgraph.py.
+"src.server" = ["*.java"]
+
 [project.scripts]
 jadx_mcp_server = "jadx_mcp_server:main"

@@ -300,3 +300,52 @@ async def search_classes_by_keyword(
         except asyncio.CancelledError:
             pass
     return result
+
+
+async def _headless_only(endpoint: str, params: dict, items_key: str) -> dict:
+    """Ask the headless backend directly; the JADX-GUI plugin has no such endpoint.
+
+    This works while JADX-GUI is open too, as long as an APK is set.
+    """
+    from src.server import headless
+    if not headless.configured():
+        return {"error": "this tool runs on the headless decompile, also when JADX-GUI is open. "
+                         "Call headless_set_apk with the APK's path first."}
+    result = await headless.handle_get(endpoint, params)
+    if items_key in result:
+        # Same shape as the other list tools.
+        result["items"] = result.pop(items_key)
+        result.pop("total", None)
+        result.pop("requested_count", None)
+    return result
+
+
+async def grep_code(pattern: str, regex: bool = False, case_sensitive: bool = False, package: str = "",
+                    context: int = 1, offset: int = 0, count: int = 50) -> dict:
+    """Search the decompiled code line by line, with surrounding lines."""
+    return await _headless_only("grep-code", {
+        "pattern": pattern, "regex": regex, "case_sensitive": case_sensitive, "package": package,
+        "context": context, "offset": offset, "limit": count}, "matches")
+
+
+async def search_string_literals(pattern: str, regex: bool = False, case_sensitive: bool = False,
+                                 package: str = "", offset: int = 0, count: int = 50) -> dict:
+    """Search only the string constants in the decompiled code."""
+    return await _headless_only("string-literals", {
+        "pattern": pattern, "regex": regex, "case_sensitive": case_sensitive, "package": package,
+        "offset": offset, "limit": count}, "matches")
+
+
+async def get_class_hierarchy(class_name: str, transitive: bool = True, offset: int = 0,
+                              count: int = 100) -> dict:
+    """Superclasses, interfaces and subclasses or implementations of a class."""
+    return await _headless_only("class-hierarchy", {
+        "class_name": class_name, "transitive": transitive, "offset": offset, "limit": count}, "subclasses")
+
+
+async def get_callees(class_name: str, method_name: str, method_signature: str | None = None,
+                      offset: int = 0, count: int = 100) -> dict:
+    """Methods called by a method."""
+    return await _headless_only("callees", {
+        "class_name": class_name, "method_name": method_name, "method_signature": method_signature or "",
+        "offset": offset, "limit": count}, "callees")

@@ -33,11 +33,12 @@ check the package name.
 - An HTTP 404 from `add_comment` or `list_comments` means the installed plugin is older
   than the server (6.4.1 has no comment endpoints).
 
-Headless only: results carry `"headless": true` and are read from the decompiled source, not
-a call graph. Xrefs marked `possible` may belong to another class; for one- or two-letter names
-only files naming the target class are searched, so an empty list does not prove a method is
-unused. `"truncated": true` means more matches exist than were returned, so narrow the term
-before concluding anything from the total. If a method result has `overloads`, pass
+Headless only: results carry `"headless": true`. Check `call_graph` in `jadx_mode`. `ready` means
+xrefs, class lists, `get_class_hierarchy` and `get_callees` come from jadx's usage data and
+match the GUI. Otherwise it says why (usually no JDK): xrefs are then text matches marked `likely` or
+`possible`, and an empty list does not prove a method is unused. An xref without a `line` is
+real but has no visible use in the source. `"truncated": true` means more matches exist, so
+narrow the term before concluding anything from the total. If a method result has `overloads`, pass
 `method_signature`. `get_strings` holds the default language only. Smali, renames, comments and
 debugger tools need the GUI. If `jadx_mode` shows `decompile_errors`, that
 many problems were hit; the affected methods hold a JADX error comment instead of code, so
@@ -51,7 +52,12 @@ do not read a missing body as an empty method.
    `"code"` decompiles as it goes and can take minutes on a large APK.
 4. `get_methods_of_class`, then `get_method_by_name` for one method. Pass
    `method_signature` such as `(I)V` for overloads. Fetch a whole class only when needed.
-5. `get_xrefs_to_*` to follow callers.
+5. `get_xrefs_to_*` to follow callers, `get_callees` for what a method calls, and
+   `get_class_hierarchy` for implementations, including of framework types such as
+   `javax.net.ssl.X509TrustManager` or `android.webkit.WebViewClient`.
+6. `search_string_literals` for URLs, keys and messages, `grep_code` for exact lines. Both, and
+   the two structure tools above, always read the headless decompile: call `headless_set_apk`
+   first even when JADX-GUI is open, and expect original names, not GUI renames.
 
 Avoid `get_main_application_classes_code` without a small `count`; it can fill the context.
 If decompiled Java looks wrong, compare `get_smali_of_class`; bytecode is ground truth.

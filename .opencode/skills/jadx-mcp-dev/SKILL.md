@@ -16,9 +16,17 @@ Read it before starting a fix.
 ## Two backends
 
 When the plugin refuses the connection, `config.py` falls back to `src/server/headless.py`
-(which reads declarations with `src/server/javasource.py`),
 which runs the jadx CLI and serves results from the decompiled files. Its responses must
-keep the same JSON keys as the plugin's.
+keep the same JSON keys as the plugin's. It builds on:
+
+- `src/server/javasource.py`: finds classes, methods and fields in the decompiled text.
+- `src/server/callgraph.py` and `JadxIndex.java`: jadx's own callers, callees and hierarchy.
+  Java runs `JadxIndex.java` from source against the user's jadx jar. If you change what it
+  writes, raise the number in `INDEX_NAME` so old caches are rebuilt, and compare xrefs with
+  a real JADX-GUI. Everything except the two structure tools must keep working without it.
+
+Tools with no plugin endpoint (`grep_code`, `get_callees`, ...) go through `_headless_only`
+in `search_tools.py`, not `get_from_jadx`.
 
 ## Adding or changing a tool
 

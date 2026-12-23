@@ -26,7 +26,8 @@ return a clear gui_required error instead of pretending.
 
 Honest limits, also surfaced per-result as ``"headless": true``:
     * classes/methods/fields are parsed from the Java source text (best-effort)
-    * xrefs match names and argument counts in that text, not a call graph
+    * xrefs and class lists come from jadx's usage data (see callgraph.py); without a
+      JDK, xrefs match names and argument counts in the text instead
     * smali is not produced by the jadx CLI — use apktool
 """
 
@@ -40,13 +41,16 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import xml.etree.ElementTree as ET
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
-from src.server import javasource
+from src.server import callgraph, javasource
+from src.server.callgraph import CallGraph
 from src.server.javasource import JavaType, Method
+from src.server.slim import slim_source
 
 log = logging.getLogger("jadx-mcp-server.headless")
 
@@ -57,6 +61,8 @@ REFRESH_ENV = "JADX_MCP_HEADLESS_REFRESH"
 CACHE_ROOT = Path(os.environ.get("JADX_MCP_HOME", str(Path.home() / ".cache"))) / "jadx-mcp-headless"
 
 MAX_MATCHES = 500
+MAX_SEARCH_HITS = 5000
+SEARCH_SECONDS = 60
 ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
 _CACHE_MARKER = ".headless-complete"
 
@@ -147,6 +153,7 @@ def set_apk(apk_path: str, refresh: bool = False) -> Dict[str, Any]:
     if not path.is_file():
         return {"error": f"APK not found: {apk_path}", "headless": True}
     apk = str(path.resolve())
+    callgraph.forget_failures()
     with _state_lock:
         if _status.get("state") == "decompiling" and _status.get("apk") == apk and not refresh:
             return {"status": "already_running", "apk": apk, "headless": True,
@@ -248,6 +255,7 @@ def _decompile_for(apk: Optional[str], refresh: bool = False) -> Dict[str, Any]:
     out = _cache_dir() if active == apk else _cache_dir_for(apk)
     env_refresh = os.environ.get(REFRESH_ENV) == "1" and apk not in _env_refreshed
     fresh = bool(refresh) or env_refresh
+    jadx_bin = os.environ.get(BIN_ENV, "jadx")
     if not fresh and _has_cached_sources(out):
         java_files = list((out / "sources").rglob("*.java")) if (out / "sources").is_dir() else []
         return {
@@ -255,6 +263,7 @@ def _decompile_for(apk: Optional[str], refresh: bool = False) -> Dict[str, Any]:
             "cache_dir": str(out),
             "classes": len(java_files),
             "decompile_errors": _cached_error_count(out),
+            "call_graph": callgraph.ensure(out, apk, jadx_bin),
             "fresh": fresh,
         }
 
@@ -264,7 +273,6 @@ def _decompile_for(apk: Optional[str], refresh: bool = False) -> Dict[str, Any]:
         shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True, exist_ok=True)
 
-    jadx_bin = os.environ.get(BIN_ENV, "jadx")
     cmd = [jadx_bin, "-d", str(tmp), "--no-imports", apk]
     try:
         try:
@@ -314,6 +322,7 @@ def _decompile_for(apk: Optional[str], refresh: bool = False) -> Dict[str, Any]:
         "cache_dir": str(out),
         "classes": len(java_files),
         "decompile_errors": errors,
+        "call_graph": callgraph.ensure(out, apk, jadx_bin),
         "fresh": fresh,
     }
 
@@ -389,6 +398,18 @@ def _all_types() -> Iterator[tuple[Path, JavaType]]:
                 yield path, java_type
 
 
+def _graph() -> Optional[CallGraph]:
+    """jadx's usage data for the current app, or None when it could not be built."""
+    return callgraph.load(_cache_dir())
+
+
+def _class_names() -> List[str]:
+    """All classes, including those jadx knows but writes no source for."""
+    names = {java_type.full_name for _, java_type in _all_types()}
+    graph = _graph()
+    return sorted(names | set(graph.by_name) if graph else names)
+
+
 def _find_class(class_name: str) -> tuple[Path, str, JavaType]:
     """Find a class by the names either backend uses for it.
 
@@ -412,6 +433,13 @@ def _find_class(class_name: str) -> tuple[Path, str, JavaType]:
                 return path, _read(path), found
             outer_found = ".".join(parts[:cut])
             break
+    graph = _graph()
+    known = graph and graph.find(class_name)
+    if known:
+        users = ", ".join(dict.fromkeys(name for name, _ in graph.users_of_class(known)[:5]))
+        raise HeadlessUnavailable(
+            f"'{known.name}' is in the app, but jadx writes no source for it, usually because "
+            f"it merged the class into the code that uses it: {users or 'no user found'}.")
     hint = (f"'{outer_found}' exists but has no such nested class; jadx may have merged it "
             "into the outer class." if outer_found
             else "use get_all_classes to list what exists.")
@@ -512,15 +540,31 @@ def _h_class_source(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, A
 
 
 def _h_all_classes(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
-    names = sorted(java_type.full_name for _, java_type in _all_types())
-    return _paged(names, params, "class-list", "classes")
+    return _paged(_class_names(), params, "class-list", "classes")
 
 
 def _h_methods_of_class(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
-    _, source, java_type = _find_class(params.get("class_name", ""))
+    graph = _graph()
+    known = graph.find(params.get("class_name", "")) if graph else None
+    try:
+        _, source, java_type = _find_class(params.get("class_name", ""))
+    except HeadlessUnavailable:
+        if not known:
+            raise
+        methods = [{"name": m.name, "signature": m.name + m.signature}
+                   for m in (graph.methods[i] for i in known.methods)]
+        return {
+            "response": "\n".join(f"{m['signature']} {known.name}.{m['name']}" for m in methods),
+            "class_name": known.name,
+            "methods": methods,
+            "total": len(methods),
+            "note": "from the bytecode; jadx writes no source for this class",
+        }
     starts = javasource.line_starts(source)
     methods = [{"name": m.name, "signature": m.declaration,
                 "line": javasource.line_of(starts, m.name_at)} for m in java_type.methods]
+    if known and any(graph.methods[i].name == "<clinit>" for i in known.methods):
+        methods.append({"name": "<clinit>", "signature": "static {}"})
     return {
         "response": "\n".join(
             f"{m['signature']} {java_type.full_name}.{m['name']}" for m in methods),
@@ -674,9 +718,11 @@ def _h_search_classes(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str,
                          "Use class, method, field, code or comment.", "headless": True}
     scopes = {_SEARCH_SCOPES[s] for s in asked} or {"code"}
     classes = []
+    in_source = set()
     source, read_path = "", None
     for path, java_type in _all_types():
         cname = java_type.full_name
+        in_source.add(cname)
         if package and cname != package and not cname.startswith(package + "."):
             continue
         top_level = path != read_path
@@ -690,6 +736,12 @@ def _h_search_classes(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str,
         hit = _search_hit(java_type, source, scopes, term.lower(), top_level)
         if hit:
             classes.append({"class_name": cname, **hit})
+    graph = _graph()
+    if graph and "class" in scopes:
+        for cname in sorted(set(graph.by_name) - in_source):
+            name = cname if "." in term else cname.rpartition(".")[2]
+            if term.lower() in name.lower() and (not package or cname.startswith(package + ".")):
+                classes.append({"class_name": cname, "scope": "class", "snippet": cname})
     result = _paged(classes, params, "class-list", "classes")
     result["note"] = "searched the headless decompile"
     return result
@@ -742,7 +794,12 @@ def _call_filter(java_type: JavaType, methods: List[Method]):
     return accepts
 
 
-def _h_xrefs(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
+def _text_xrefs(params: Dict[str, Any], only: Optional[set] = None) -> Dict[str, Any]:
+    """Find references by matching the source text.
+
+    `only` names the files to look in when the callers are already known, and lifts the
+    limits that keep guesses manageable.
+    """
     method_name = params.get("method_name") or ""
     field_name = params.get("field_name") or ""
     target_path, _, target = _find_class(params.get("class_name", ""))
@@ -773,7 +830,7 @@ def _h_xrefs(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
 
     # One- and two-letter names from an obfuscator match all over the app, so files that
     # never name the target class would add nearly nothing but noise.
-    only_likely = bool(members) and len(needle) < 3
+    only_likely = only is None and bool(members) and len(needle) < 3
     private = bool(members) and all(
         re.search(r"\bprivate\b", m.declaration.split("(")[0]) for m in members)
     static_field = bool(field_name) and "static" in members[0].declaration.split()
@@ -782,7 +839,7 @@ def _h_xrefs(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
     possible: List[Dict[str, Any]] = []
     truncated = False
     root = _sources_dir().resolve()
-    for path in _all_java_files():
+    for path in _all_java_files() if only is None else sorted(only):
         same_file = path == target_path
         if private and not same_file:
             continue
@@ -833,10 +890,12 @@ def _h_xrefs(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
                 "snippet": _line_at(source, starts[line - 1]),
                 "match": "likely" if mentions else "possible",
             })
-        if len(likely) > MAX_MATCHES:
+        if only is None and len(likely) > MAX_MATCHES:
             truncated = True
             break
     refs = likely + possible
+    if only is not None:
+        return {"references": refs}
     truncated = truncated or len(refs) > MAX_MATCHES
     result = _paged(refs[:MAX_MATCHES], params, "xrefs", "references")
     result["note"] = ("approximate: matched by name in the decompiled source, not by call graph. "
@@ -848,6 +907,230 @@ def _h_xrefs(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
                            "name the target class were used; callers elsewhere are not listed.")
     _mark_truncated(result, truncated)
     return result
+
+
+def _no_such_member(kind: str, name: str, class_name: str) -> HeadlessUnavailable:
+    return HeadlessUnavailable(
+        f"{kind} '{name}' is not declared in '{class_name}' — it may be inherited; use "
+        f"get_{kind}s_of_class to list what the class declares.")
+
+
+def _add_lines(references: List[Dict[str, Any]], params: Dict[str, Any]) -> None:
+    """Add file, line and snippet to known references where the source shows them."""
+    files: Dict[str, Path] = {}
+    for ref in references:
+        try:
+            files[ref["class"]] = _find_class(ref["class"])[0]
+        except (HeadlessUnavailable, OSError):
+            continue            # no source of its own
+    try:
+        seen = _text_xrefs(params, set(files.values()))["references"]
+    except HeadlessUnavailable:
+        seen = []               # the target itself has no source
+    lines: Dict[tuple, List[Dict[str, Any]]] = {}
+    for hit in seen:
+        lines.setdefault((hit["class"], hit["method"]), []).append(hit)
+    for ref in references:
+        if ref["class"] in files:
+            ref["file"] = str(files[ref["class"]])
+        hits = lines.get((ref["class"], ref["method"]))
+        if hits:
+            ref["line"], ref["snippet"] = hits[0]["line"], hits[0]["snippet"]
+            if len(hits) > 1:
+                ref["lines"] = [hit["line"] for hit in hits]
+
+
+def _h_xrefs(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
+    graph = _graph()
+    target = graph.find(params.get("class_name", "")) if graph else None
+    if target is None:
+        # Without usage data this is the best answer; otherwise it reports the bad name.
+        return _text_xrefs(params)
+    method_name = (params.get("method_name") or "").split("(", 1)[0].strip()
+    field_name = params.get("field_name") or ""
+    if method_name:
+        methods = graph.methods_named(target, method_name)
+        if not methods:
+            raise _no_such_member("method", method_name, target.name)
+        callers = graph.users_of_methods(methods)
+    elif field_name:
+        fields = _named(target.fields, field_name)
+        if not fields:
+            raise _no_such_member("field", field_name, target.name)
+        callers = graph.users_of_field(fields[0])
+    else:
+        callers = graph.users_of_class(target)
+    refs = [{"class": cls, "method": method, "class_name": cls} for cls, method in callers]
+    result = _paged(refs, params, "xrefs", "references")
+    _add_lines(result["references"], params)
+    result["note"] = ("from jadx's usage data, one entry per calling method. An entry without a "
+                      "line has no visible use in the decompiled source.")
+    if method_name:
+        result["note"] += " Calls through overridden or overriding methods are included."
+    return result
+
+
+# ── tools that only exist headless ────────────────────────────────────────
+
+def _need_graph() -> CallGraph:
+    graph = _graph()
+    if graph is None:
+        raise HeadlessUnavailable(
+            "this needs jadx's usage data, which is not available for this app "
+            f"({callgraph.status(_cache_dir())}).")
+    return graph
+
+
+def _h_callees(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
+    graph = _need_graph()
+    method_name = params.get("method_name") or ""
+    signature = params.get("method_signature") or ""
+    if not signature and "(" in method_name:
+        signature = method_name[method_name.index("("):]
+    cls = graph.find(params.get("class_name", ""))
+    if cls is None:
+        raise HeadlessUnavailable(f"class '{params.get('class_name', '')}' not found — "
+                                  "use get_all_classes to list what exists.")
+    methods = graph.methods_named(cls, method_name.split("(", 1)[0].strip())
+    if not methods:
+        raise _no_such_member("method", method_name, cls.name)
+    overloads = [m.signature for m in methods]
+    if signature:
+        wanted = javasource.parse_signature(signature)
+        if wanted is None:
+            return {"error": f"cannot read method_signature '{signature}'; write it like "
+                             "'(I)V' or '(int, java.lang.String)'"}
+        methods = [m for m in methods if javasource.signature_matches(m.signature, wanted)]
+        if not methods:
+            return {"error": f"no overload of '{method_name}' matches '{signature}'",
+                    "overloads": overloads}
+    calls: Dict[tuple, Dict[str, Any]] = {}
+    complete = True
+    for method in methods:
+        found, readable = graph.calls_from(method)
+        complete = complete and readable
+        for call in found:
+            calls.setdefault((call["class"], call["method"], call["signature"]), call)
+    result = _paged(list(calls.values()), params, "callees", "callees")
+    notes = ["each distinct method once, in order of first call; reflection is not followed"]
+    if len(methods) > 1:
+        notes.append(f"combines {len(methods)} overloads, pass method_signature to choose: "
+                     + " ".join(m.signature for m in methods))
+    if not complete:
+        notes.append("some bytecode could not be read, so calls may be missing")
+    result["note"] = "; ".join(notes)
+    return result
+
+
+def _h_hierarchy(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
+    graph = _need_graph()
+    class_name = params.get("class_name", "")
+    cls = graph.find(class_name)
+    name = cls.name if cls else class_name.replace("/", ".")
+    subclasses = sorted(graph.descendants(name, str(params.get("transitive", True)).lower() != "false"))
+    if cls is None and not subclasses and not graph.knows(name):
+        raise HeadlessUnavailable(
+            f"'{class_name}' is not a class of this app, and no class of the app extends or "
+            "implements it. Framework classes need their full name, such as android.app.Activity.")
+    result = _paged(subclasses, params, "class-hierarchy", "subclasses")
+    result.update({
+        "class_name": name,
+        "in_app": cls is not None,
+        "superclasses": graph.superclasses(name),
+        "interfaces": list(cls.interfaces) if cls else [],
+        "all_supertypes": graph.ancestors(name),
+    })
+    return result
+
+
+def _compile_pattern(params: Dict[str, Any]) -> "re.Pattern[str]":
+    pattern = params.get("pattern") or ""
+    if not pattern:
+        raise HeadlessUnavailable("Missing 'pattern' parameter.")
+    flags = re.MULTILINE | (0 if params.get("case_sensitive") else re.IGNORECASE)
+    try:
+        rx = re.compile(pattern if params.get("regex") else re.escape(pattern), flags)
+    except re.error as exc:
+        raise HeadlessUnavailable(f"invalid regular expression: {exc}") from exc
+    if rx.match(""):
+        raise HeadlessUnavailable("the pattern matches empty text, so it would match everywhere")
+    return rx
+
+
+def _search_files(params: Dict[str, Any], find) -> tuple[list, str]:
+    """Run find(source) -> (offset, value) pairs over every file.
+
+    Returns the hits and, when the search stopped early, why.
+    """
+    package = params.get("package") or ""
+    root = _sources_dir().resolve()
+    deadline = time.monotonic() + SEARCH_SECONDS
+    hits: list = []
+    for path in _all_java_files():
+        cname = _class_name_of(path, root)
+        if package and cname != package and not cname.startswith(package + "."):
+            continue
+        if time.monotonic() > deadline:
+            return hits, f"stopped after {SEARCH_SECONDS} seconds"
+        # Kotlin metadata is compiler data; leaving it in would bury the real matches.
+        source = slim_source(_read(path))
+        starts = None
+        last = None
+        for at, value in find(source):
+            starts = starts or javasource.line_starts(source)
+            line = javasource.line_of(starts, at)
+            if (line, value) == last:
+                continue
+            last = (line, value)
+            if len(hits) >= MAX_SEARCH_HITS:
+                return hits, f"stopped after {MAX_SEARCH_HITS} matches"
+            hits.append((path, line, value))
+    return hits, ""
+
+
+def _render_hits(params: Dict[str, Any], hits: list, stopped: str, data_type: str,
+                 value_key: str, context: int) -> Dict[str, Any]:
+    result = _paged(hits, params, data_type, "matches")
+    rendered = []
+    for path, line, value in result["matches"]:
+        source = _read(path)
+        starts = javasource.line_starts(source)
+        first_text = starts[line - 1]
+        while first_text < len(source) - 1 and source[first_text] in " \t":
+            first_text += 1
+        types = _types_of(path)
+        owner, method = javasource.enclosing(types, first_text)
+        entry = {
+            "class": owner.full_name if owner else (types[0].full_name if types else path.stem),
+            "method": ("<init>" if method.is_constructor else method.name) if method else "",
+            "line": line,
+            value_key: value[:500],
+        }
+        lines = slim_source(source).split("\n")
+        begin = max(0, line - 1 - context)
+        entry["snippet"] = "\n".join(text[:240] for text in lines[begin:line + context])
+        rendered.append(entry)
+    result["matches"] = rendered
+    if stopped:
+        result["truncated"] = True
+        result["truncated_note"] = f"{stopped}, so 'total' is a minimum. Narrow the pattern or package."
+    return result
+
+
+def _h_grep_code(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
+    rx = _compile_pattern(params)
+    context = min(10, max(0, _signed_int(params.get("context"), 1)))
+    hits, stopped = _search_files(
+        params, lambda source: ((m.start(), m.group()) for m in rx.finditer(source) if m.group()))
+    return _render_hits(params, hits, stopped, "grep-matches", "match", context)
+
+
+def _h_string_literals(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
+    rx = _compile_pattern(params)
+    hits, stopped = _search_files(
+        params, lambda source: ((at, value) for at, value in javasource.string_literals(source)
+                                if rx.search(value)))
+    return _render_hits(params, hits, stopped, "string-literals", "string", 0)
 
 
 def _manifest_path() -> Path:
@@ -958,12 +1241,16 @@ def _is_likely_library(package: str) -> bool:
 
 
 def _h_package_tree(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
-    counts: Dict[str, int] = {}
+    graph = _graph()
     root = _sources_dir().resolve()
-    for path, _ in _all_types():
-        parts = path.relative_to(root).parts[:-1]
-        pkg = ".".join(parts) if parts else "(default)"
-        counts[pkg] = counts.get(pkg, 0) + 1
+    package_by_class = {java_type.full_name: ".".join(path.relative_to(root).parts[:-1])
+                        for path, java_type in _all_types()}
+    if graph:
+        for name in graph.by_name:
+            package_by_class.setdefault(name, graph.package_of(name))
+    counts: Dict[str, int] = {}
+    for package in package_by_class.values():
+        counts[package or "(default)"] = counts.get(package or "(default)", 0) + 1
     packages = [
         {"name": pkg, "class_count": n, "is_likely_library": _is_likely_library(pkg)}
         for pkg, n in sorted(counts.items(), key=lambda kv: -kv[1])
@@ -987,10 +1274,7 @@ def _main_app_class_names() -> List[str]:
     pkg = _main_package()
     if not pkg:
         return []
-    return sorted(
-        c for c in (java_type.full_name for _, java_type in _all_types())
-        if c == pkg or c.startswith(pkg + ".")
-    )
+    return [c for c in _class_names() if c == pkg or c.startswith(pkg + ".")]
 
 
 def _h_main_app_classes_names(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
@@ -1121,6 +1405,10 @@ _GET_HANDLERS = {
     "main-application-classes-code": _h_main_app_classes_code,
     "main-activity": _h_main_activity,
     "cache-stats": _h_cache_stats,
+    "callees": _h_callees,
+    "class-hierarchy": _h_hierarchy,
+    "grep-code": _h_grep_code,
+    "string-literals": _h_string_literals,
 }
 
 _POST_HANDLERS = {
@@ -1191,6 +1479,8 @@ def mode_report() -> Dict[str, Any]:
         report["runtime_override"] = _runtime["apk"] or ""
         report["state"] = _status["state"]
         report["cache_dir"] = str(_cache_dir())
+        if active:
+            report["call_graph"] = callgraph.status(_cache_dir())
         errors = _cached_error_count(_cache_dir()) if active else 0
         if errors:
             report["decompile_errors"] = errors

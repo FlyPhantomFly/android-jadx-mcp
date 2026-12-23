@@ -4,7 +4,7 @@
 
 android-jadx-mcp is an MCP server that lets an AI assistant read decompiled Android apps through [jadx](https://github.com/skylot/jadx). Give it an APK and ask in plain language: *where does this app start, what does this class do, and who calls it?*
 
-There are **36 tools**. With JADX-GUI open, the assistant works in your live project and can rename things and leave comments. With it closed, 23 of the tools still work, because the server runs the jadx command line itself ([with some limits](#headless-mode)).
+There are **40 tools**. With JADX-GUI open, the assistant works in your live project and can rename things and leave comments. With it closed, 27 of the tools still work, because the server runs the jadx command line itself ([with some limits](#headless-mode)).
 
 This is a fork of [zinja-coder/jadx-mcp-server](https://github.com/zinja-coder/jadx-mcp-server), maintained separately.
 
@@ -16,9 +16,11 @@ The fork starts from upstream v6.5.0. I needed it to work without a GUI open, an
 
 | | Upstream v6.5.0 | This fork |
 | --- | --- | --- |
-| JADX-GUI closed | every tool returns a connection error | 23 tools keep working from a headless decompile |
+| JADX-GUI closed | every tool returns a connection error | 27 tools keep working from a headless decompile |
 | Choosing an APK | open it in the GUI | `headless_set_apk`, or open it in the GUI |
 | Seeing which backend is in use | not available | `jadx_mode` |
+| Searching for lines of code or string constants | class names only | `grep_code`, `search_string_literals` |
+| Class hierarchy, and what a method calls | not available | `get_class_hierarchy`, `get_callees` |
 | Listing with `count=0` ("all") | stops at 100 items | returns everything, as documented |
 | `get_manifest_component` with `only_exported` | skips components marked `exported="true"` that have no intent filter | includes them |
 | Tool list in the README | 7 tools missing, 3 under the wrong name | matches the server |
@@ -38,7 +40,7 @@ It needs Python 3.10 or newer and [uv](https://docs.astral.sh/uv/). You also nee
 
 | Backend | What to install | What you get |
 | --- | --- | --- |
-| Headless | the [jadx](https://github.com/skylot/jadx/releases) command line, on your `PATH` | reading and searching |
+| Headless | the [jadx](https://github.com/skylot/jadx/releases) command line, on your `PATH`, and a JDK (11 or newer) | reading, searching and cross-references |
 | JADX-GUI | JADX-GUI with the [jadx-ai-mcp](https://github.com/zinja-coder/jadx-ai-mcp) plugin | all of that, plus smali, renames, comments and the debugger |
 
 Use plugin 6.5.0 or newer. Version 6.4.1 has no comment support, so `add_comment` and `list_comments` fail with it.
@@ -86,7 +88,9 @@ If the client cannot find `uv`, use its full path. For a client that speaks the 
 - "Which packages are the app's own code and which are libraries?" (`get_package_tree`)
 - "List the exported activities and what they accept." (`get_manifest_component`)
 - "Find where the login request is built." (`search_classes_by_keyword`, `get_method_by_name`)
-- "Who calls `decrypt` in com.example.app.Crypto?" (`get_xrefs_to_method`)
+- "Which URLs are hard-coded in the app's own package?" (`search_string_literals`)
+- "Who calls `decrypt` in com.example.app.Crypto, and what does it call?" (`get_xrefs_to_method`, `get_callees`)
+- "Does the app have its own TrustManager?" (`get_class_hierarchy`)
 - "Work out what class `a.b.c` does, give it a proper name and leave a comment." (`get_class_source`, `rename_class`, `add_comment`)
 - "I'm stopped at a breakpoint. Explain how we got here." (`debug_get_stack_frames`, `debug_get_variables`)
 
@@ -100,14 +104,18 @@ Two [agent skills](.opencode/skills) ship in the repo and are picked up by both 
 | Finding your way around | `get_package_tree`, `get_all_classes`, `get_main_activity_class`, `get_main_application_classes_names`, `get_main_application_classes_code` | yes |
 | Reading code | `get_class_source`, `get_method_by_name`, `get_methods_of_class`, `get_fields_of_class` | yes |
 | Bytecode | `get_smali_of_class` | no |
-| Searching | `search_classes_by_keyword`, `search_method_by_name` | yes, as text search |
-| Cross-references | `get_xrefs_to_class`, `get_xrefs_to_method`, `get_xrefs_to_field` | yes, as text search |
+| Searching | `search_classes_by_keyword`, `search_method_by_name` | yes |
+| Searching line by line | `grep_code`, `search_string_literals` | yes, always headless |
+| Cross-references | `get_xrefs_to_class`, `get_xrefs_to_method`, `get_xrefs_to_field` | yes |
+| Structure | `get_class_hierarchy`, `get_callees` | yes, always headless |
 | Manifest and resources | `get_android_manifest`, `get_manifest_component`, `get_strings`, `get_all_resource_file_names`, `get_resource_file` | yes |
 | What's open in the GUI | `fetch_current_class`, `get_selected_text` | no |
 | Renaming | `rename_class`, `rename_method`, `rename_field`, `rename_package`, `rename_variable` | no |
 | Comments | `add_comment`, `list_comments` | no |
 | Debugger | `debug_get_stack_frames`, `debug_get_threads`, `debug_get_variables` | no |
 | Cache | `get_cache_stats`, `clear_cache` | yes |
+
+"Always headless" means the tool reads the decompiled copy even while JADX-GUI is open, because the plugin has nothing like it. Call `headless_set_apk` first. Names you changed in the GUI will not show up there.
 
 Tools that return source remove Kotlin's `@Metadata` annotations, which can be a quarter to half of a class and tell you little. Line numbers stay the same, so line comments still land in the right place. Pass `slim=False` for the untouched source.
 
@@ -118,9 +126,10 @@ If nothing answers on the plugin's port, the server switches to headless mode by
 It is not a full replacement for the GUI:
 
 - Most real apps have a few methods jadx cannot decompile. `jadx_mode` reports how many as `decompile_errors`, and those methods hold a JADX error comment instead of code.
-- Cross-references match names and argument counts in the decompiled source. They do not follow a call graph. Each one is marked `likely` (the file also names the target class) or `possible`. For one- and two-letter names only the likely ones are listed.
-- Method searches stop at 500 classes and cross-references at 500 matches. When that happens the result says `"truncated": true`.
-- Classes, methods and fields are read from the Java source. Classes that jadx merged into others are not listed, and static initialisers are not shown as methods.
+- Cross-references, the class hierarchy and the full class list come from jadx's own usage data, which takes a JDK to extract. `jadx_mode` shows `call_graph: ready`, or why it is missing. Without it, `get_class_hierarchy` and `get_callees` do not work, and cross-references fall back to matching text, marked `likely` or `possible`.
+- jadx merges some small classes into the code that uses them. They are listed, but have no source of their own.
+- Method searches stop at 500 classes, `grep_code` and `search_string_literals` at 5,000 matches or 60 seconds. When that happens the result says `"truncated": true`.
+- Searches read the decompiled source, so they cannot see inside methods jadx failed to decompile. `get_callees` and cross-references can.
 - `get_strings` returns the default language, like the GUI. Fetch a translation with `get_resource_file`, for example `res/values-fr/strings.xml`.
 
 Every headless result carries `"headless": true`, so you can tell which backend answered.
@@ -139,6 +148,7 @@ Headless mode reads these environment variables:
 
 - `JADX_MCP_HEADLESS_APK`: an APK to use by default, if you always work on the same one.
 - `JADX_MCP_JADX_BIN`: path to jadx, if it is not on your `PATH`.
+- `JADX_MCP_JADX_LIB`: the folder with jadx's jar, if it is not found from the `jadx` command.
 - `JADX_MCP_HOME`: where to put the cache folder instead of `~/.cache`.
 - `JADX_MCP_HEADLESS_REFRESH=1`: decompile again once per server start instead of using the cache.
 

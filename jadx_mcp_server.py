@@ -61,7 +61,8 @@ from src.server.tools.class_tools import (
     get_package_tree, get_cache_stats, clear_cache
 )
 from src.server.tools.search_tools import (
-    get_method_by_name, search_method_by_name, search_classes_by_keyword
+    get_method_by_name, search_method_by_name, search_classes_by_keyword,
+    grep_code, search_string_literals, get_class_hierarchy, get_callees
 )
 from src.server.tools.resource_tools import (
     get_manifest_component, get_android_manifest, get_strings, get_all_resource_file_names,
@@ -408,6 +409,73 @@ async def get_xrefs_to_field(
     return await tools.xrefs_tools.get_xrefs_to_field(
         class_name, field_name, offset, count
     )
+
+
+@mcp.tool()
+async def grep_code(
+    pattern: str, regex: bool = False, case_sensitive: bool = False, package: str = "",
+    context: int = 1, offset: int = 0, count: int = 50
+) -> dict:
+    """Search the decompiled code and return each matching line with its class, method,
+    line number and surrounding lines.
+
+    Use this to see the matches themselves; search_classes_by_keyword only names the
+    classes. Set regex=True for a (Python) regular expression. 'package' limits the search
+    to one package and 'context' sets how many lines to show around a match (0-10).
+
+    Runs on the headless decompile, also while JADX-GUI is open, so it needs
+    headless_set_apk and does not see renames made in the GUI."""
+    return await tools.search_tools.grep_code(
+        pattern, regex, case_sensitive, package, context, offset, count)
+
+
+@mcp.tool()
+async def search_string_literals(
+    pattern: str, regex: bool = False, case_sensitive: bool = False, package: str = "",
+    offset: int = 0, count: int = 50
+) -> dict:
+    """Search only the string constants in the code, such as URLs, keys, intent extras and
+    error messages, and return each with its class, method and line.
+
+    Set regex=True for a (Python) regular expression, for example 'https?://'. Strings in
+    res/values/strings.xml are not included; use get_strings for those.
+
+    Runs on the headless decompile, also while JADX-GUI is open, so it needs
+    headless_set_apk."""
+    return await tools.search_tools.search_string_literals(
+        pattern, regex, case_sensitive, package, offset, count)
+
+
+@mcp.tool()
+async def get_class_hierarchy(
+    class_name: str, transitive: bool = True, offset: int = 0, count: int = 100
+) -> dict:
+    """Show what a class extends and implements, and which app classes extend or implement it.
+
+    Works for framework classes and interfaces too: 'android.webkit.WebViewClient' or
+    'javax.net.ssl.X509TrustManager' lists the app's own versions, and 'android.app.Activity'
+    finds activities missing from the manifest. The 'items' are the subclasses or
+    implementations; transitive=False keeps only direct ones.
+
+    Runs on the headless decompile, also while JADX-GUI is open, so it needs
+    headless_set_apk and does not see renames made in the GUI."""
+    return await tools.search_tools.get_class_hierarchy(class_name, transitive, offset, count)
+
+
+@mcp.tool()
+async def get_callees(
+    class_name: str, method_name: str, method_signature: str | None = None,
+    offset: int = 0, count: int = 100
+) -> dict:
+    """List the methods a method calls, both the app's own (in_app) and framework ones.
+
+    The opposite of get_xrefs_to_method. Read from the bytecode, so it also works for methods
+    jadx could not decompile. Pass method_signature such as '(I)V' to pick one overload.
+
+    Runs on the headless decompile, also while JADX-GUI is open, so it needs
+    headless_set_apk and does not see renames made in the GUI."""
+    return await tools.search_tools.get_callees(
+        class_name, method_name, method_signature, offset, count)
 
 
 @mcp.tool()

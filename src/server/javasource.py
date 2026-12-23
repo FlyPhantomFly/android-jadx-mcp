@@ -84,6 +84,26 @@ def comments(source: str) -> Iterator["re.Match[str]"]:
     return (m for m in _OPAQUE_RX.finditer(source) if m.group()[0] == "/")
 
 
+_ESCAPE_RX = re.compile(r"\\(?:u+([0-9a-fA-F]{4})|([0-7]{1,3})|(.))", re.DOTALL)
+_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "s": " "}
+
+
+def _unescape(match: "re.Match[str]") -> str:
+    if match.group(1):
+        return chr(int(match.group(1), 16))
+    if match.group(2):
+        return chr(int(match.group(2), 8))
+    return _ESCAPES.get(match.group(3), match.group(3))
+
+
+def string_literals(source: str) -> Iterator[Tuple[int, str]]:
+    """Yield (offset, value) for each string in the code, with escapes resolved."""
+    for match in _OPAQUE_RX.finditer(source):
+        text = match.group()
+        if text[0] == '"':
+            yield match.start(), _ESCAPE_RX.sub(_unescape, text[1:-1])
+
+
 def _bracket_pairs(text: str) -> Dict[int, int]:
     pairs: Dict[int, int] = {}
     stack: List[int] = []
@@ -320,3 +340,10 @@ def matches_signature(method: Method, wanted: Tuple[List[str], Optional[str]],
     if returns and not _same_type(method.returns or "void", returns, type_vars):
         return False
     return all(_same_type(a, b, type_vars) for a, b in zip(method.params, params))
+
+
+def signature_matches(signature: str, wanted: Tuple[List[str], Optional[str]]) -> bool:
+    """The same check for a '(int,java.lang.String)void' signature from the call graph."""
+    params, _, returns = signature[1:].rpartition(")")
+    types = tuple(_erase(p) for p in split_top_level(params))
+    return matches_signature(Method("", "", 0, 0, 0, types, _erase(returns)), wanted)
