@@ -68,6 +68,24 @@ class JadxExitCodeTests(unittest.TestCase):
         self.assertEqual(self._tree()["total_classes"], 1)
         self.assertNotIn("decompile_errors", headless.mode_report())
 
+    def test_cache_is_not_reused_after_a_jadx_update(self):
+        self._stub(3)
+        cached = lambda: headless.ensure_decompiled()["decompile_errors"]
+        with patch.object(headless.callgraph, "ensure", lambda *_: "unavailable: unit test"):
+            with patch.object(headless.callgraph, "jadx_id", lambda _: ""):
+                self.assertEqual(cached(), 205)      # like a cache from before builds were recorded
+            self._stub(0)
+            with patch.object(headless.callgraph, "jadx_id", lambda _: "jadx-2.jar:1"):
+                self.assertEqual(cached(), 0)
+                self.assertEqual(headless.mode_report()["jadx"], "jadx-2.jar:1")
+                self._stub(3)
+                self.assertEqual(cached(), 0)        # same build: reused
+            with patch.object(headless.callgraph, "jadx_id", lambda _: "jadx-3.jar:1"):
+                self.assertEqual(cached(), 205)
+            self.bin.unlink()
+            with patch.object(headless.callgraph, "jadx_id", lambda _: ""):
+                self.assertEqual(cached(), 205)      # jadx gone: keep what there is
+
     def test_exit_3_without_sources_fails(self):
         self._stub(3, files=False)
         self.assertIn("exit 3", self._tree()["error"])

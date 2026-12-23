@@ -230,6 +230,16 @@ def _cached_error_count(out: Path) -> int:
     return int(m.group(1)) if m else 0
 
 
+def _cached_jadx(out: Path) -> str:
+    """The jadx build that made a cached tree, or '' when it was not recorded."""
+    try:
+        text = (out / _CACHE_MARKER).read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    m = re.search(r"^jadx=(.+)$", text, re.MULTILINE)
+    return m.group(1) if m else ""
+
+
 def _has_cached_sources(out: Path) -> bool:
     sources = out / "sources"
     if (out / _CACHE_MARKER).is_file():
@@ -256,7 +266,11 @@ def _decompile_for(apk: Optional[str], refresh: bool = False) -> Dict[str, Any]:
     env_refresh = os.environ.get(REFRESH_ENV) == "1" and apk not in _env_refreshed
     fresh = bool(refresh) or env_refresh
     jadx_bin = os.environ.get(BIN_ENV, "jadx")
-    if not fresh and _has_cached_sources(out):
+    jadx_id = callgraph.jadx_id(jadx_bin)
+    # Another jadx build decompiles differently, so its cache is not reused. When the
+    # installed build cannot be identified, the cache is all there is to go by.
+    same_jadx = not jadx_id or _cached_jadx(out) == jadx_id
+    if not fresh and same_jadx and _has_cached_sources(out):
         java_files = list((out / "sources").rglob("*.java")) if (out / "sources").is_dir() else []
         return {
             "apk": apk,
@@ -306,7 +320,8 @@ def _decompile_for(apk: Optional[str], refresh: bool = False) -> Dict[str, Any]:
             )
 
         (tmp / _CACHE_MARKER).write_text(
-            f"errors={errors}\n" if errors else "ok\n", encoding="utf-8")
+            (f"errors={errors}\n" if errors else "ok\n")
+            + (f"jadx={jadx_id}\n" if jadx_id else ""), encoding="utf-8")
         if out.exists():
             shutil.rmtree(out, ignore_errors=True)
         tmp.rename(out)
@@ -1481,6 +1496,8 @@ def mode_report() -> Dict[str, Any]:
         report["cache_dir"] = str(_cache_dir())
         if active:
             report["call_graph"] = callgraph.status(_cache_dir())
+            if _cached_jadx(_cache_dir()):
+                report["jadx"] = _cached_jadx(_cache_dir())
         errors = _cached_error_count(_cache_dir()) if active else 0
         if errors:
             report["decompile_errors"] = errors

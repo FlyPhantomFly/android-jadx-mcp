@@ -121,7 +121,9 @@ Tools that return source remove Kotlin's `@Metadata` annotations, which can be a
 
 ## Headless mode
 
-If nothing answers on the plugin's port, the server switches to headless mode by itself. Call `headless_set_apk` with a path, and jadx decompiles the APK in the background. `jadx_mode` tells you when it is ready. The result is kept in `~/.cache/jadx-mcp-headless`, so the next session with the same APK starts quickly.
+If nothing answers on the plugin's port, the server switches to headless mode by itself. Call `headless_set_apk` with a path, and jadx decompiles the APK in the background. `jadx_mode` tells you when it is ready. The result is kept in `~/.cache/jadx-mcp-headless`, so the next session with the same APK starts quickly. It is decompiled again when the APK or your jadx version changes.
+
+Use a recent jadx if you can. On three real apps, 1.5.7 failed on 84 to 88% fewer methods than 1.5.5.
 
 It is not a full replacement for the GUI:
 

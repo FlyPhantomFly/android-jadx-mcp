@@ -50,6 +50,20 @@ def _jar_dir(jadx_bin: str) -> Optional[Path]:
     return next((c for c in candidates if any(c.glob("jadx*.jar"))), None)
 
 
+def jadx_id(jadx_bin: str) -> str:
+    """Identifies the installed jadx build by its jar, or '' when the jar is not found.
+
+    Asking jadx for its version would start Java on every call, and distribution
+    builds only answer 'dev'.
+    """
+    try:
+        folder = _jar_dir(jadx_bin)
+        jars = sorted(folder.glob("jadx*.jar")) if folder else []
+        return " ".join(f"{jar.name}:{jar.stat().st_size}" for jar in jars)
+    except OSError:
+        return ""
+
+
 def _java() -> Optional[str]:
     home = os.environ.get("JAVA_HOME")
     return (shutil.which("java", path=str(Path(home) / "bin")) if home else None) or shutil.which("java")

@@ -86,6 +86,7 @@ class HeadlessTestBase(unittest.TestCase):
             patch.object(headless, "_decompile_locked", lambda: {"apk": "demo.apk", "classes": 2}),
             # Never start the machine's real jadx and Java from a unit test.
             patch.object(headless.callgraph, "ensure", lambda *_: "unavailable: unit test"),
+            patch.object(headless.callgraph, "jadx_id", lambda _: ""),
         ]
         for patcher in self._patches:
             patcher.start()
