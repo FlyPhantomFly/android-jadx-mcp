@@ -15,7 +15,8 @@ Read it before starting a fix.
 
 ## Two backends
 
-When the plugin refuses the connection, `config.py` falls back to `src/server/headless.py`,
+When the plugin refuses the connection, `config.py` falls back to `src/server/headless.py`
+(which reads declarations with `src/server/javasource.py`),
 which runs the jadx CLI and serves results from the decompiled files. Its responses must
 keep the same JSON keys as the plugin's.
 

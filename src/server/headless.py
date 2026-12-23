@@ -25,8 +25,8 @@ reused across sessions. Endpoints that genuinely need the live GUI
 return a clear gui_required error instead of pretending.
 
 Honest limits, also surfaced per-result as ``"headless": true``:
-    * methods/fields are parsed from the Java source text (best-effort)
-    * xrefs and keyword searches are text greps (approximate)
+    * classes/methods/fields are parsed from the Java source text (best-effort)
+    * xrefs match names and argument counts in that text, not a call graph
     * smali is not produced by the jadx CLI — use apktool
 """
 
@@ -41,8 +41,12 @@ import shutil
 import subprocess
 import threading
 import xml.etree.ElementTree as ET
+from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
+
+from src.server import javasource
+from src.server.javasource import JavaType, Method
 
 log = logging.getLogger("jadx-mcp-server.headless")
 
@@ -52,7 +56,7 @@ REFRESH_ENV = "JADX_MCP_HEADLESS_REFRESH"
 
 CACHE_ROOT = Path(os.environ.get("JADX_MCP_HOME", str(Path.home() / ".cache"))) / "jadx-mcp-headless"
 
-MAX_GREP_MATCHES = 500
+MAX_MATCHES = 500
 ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
 _CACHE_MARKER = ".headless-complete"
 
@@ -334,43 +338,104 @@ def _inside(base: Path, candidate: Path) -> bool:
 
 
 def _class_path(class_name: str) -> Optional[Path]:
-    """Resolve com.example.Foo (+ optional $Inner) to its .java file."""
+    """The .java file of a top-level class, or None."""
     if not class_name or "/" in class_name or "\\" in class_name:
         return None
     sources = _sources_dir()
-    base = sources.resolve()
-    rel = class_name.replace(".", "/")
-    candidates = [
-        sources / f"{rel}.java",
-        sources / f"{rel.replace('$', '/')}.java",
-    ]
-    if "$" in class_name:
-        outer = class_name.split("$")[0]
-        candidates.append(sources / f"{outer.replace('.', '/')}.java")
-    for candidate in candidates:
-        if _inside(base, candidate) and candidate.resolve().is_file():
-            return candidate.resolve()
+    candidate = sources / f"{class_name.replace('.', '/')}.java"
+    if _inside(sources.resolve(), candidate) and candidate.resolve().is_file():
+        return candidate.resolve()
     return None
 
 
 def _all_java_files() -> List[Path]:
-    sources = _sources_dir()
-    return sorted(sources.rglob("*.java")) if sources.is_dir() else []
+    """Every source file, as resolved paths."""
+    found = []
+    for folder, _, names in os.walk(_sources_dir().resolve()):
+        found += [os.path.join(folder, name) for name in names if name.endswith(".java")]
+    return [Path(name) for name in sorted(found)]
 
 
-def _class_name_of(path: Path) -> str:
-    rel = path.relative_to(_sources_dir()).with_suffix("")
-    return ".".join(rel.parts)
+def _class_name_of(path: Path, root: Path) -> str:
+    return ".".join(path.relative_to(root).with_suffix("").parts)
 
 
-def _read_class(class_name: str) -> tuple[Path, str]:
-    path = _class_path(class_name)
-    if path is None:
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+@lru_cache(maxsize=50_000)
+def _parse_cached(path: Path, package: str, mtime_ns: int, size: int) -> tuple[JavaType, ...]:
+    return tuple(javasource.parse(_read(path), package))
+
+
+def _types_of(path: Path, root: Optional[Path] = None) -> tuple[JavaType, ...]:
+    """The parsed classes of one file; parsed once per process while it is unchanged."""
+    stat = path.stat()
+    package = ".".join(path.relative_to(root or _sources_dir().resolve()).parts[:-1])
+    return _parse_cached(path, package, stat.st_mtime_ns, stat.st_size)
+
+
+def _all_types() -> Iterator[tuple[Path, JavaType]]:
+    """Every class with its file, nested classes included."""
+    root = _sources_dir().resolve()
+    for path in _all_java_files():
+        try:
+            types = _types_of(path, root)
+        except OSError:
+            continue
+        for top in types:
+            for java_type in top.walk():
+                yield path, java_type
+
+
+def _find_class(class_name: str) -> tuple[Path, str, JavaType]:
+    """Find a class by the names either backend uses for it.
+
+    Nested classes may be written Outer.Inner or Outer$Inner. Classes without a
+    package are listed under 'defpackage', which may be left out.
+    """
+    names = [class_name, class_name.replace("$", ".")]
+    names += [f"defpackage.{name}" for name in names]
+    outer_found = None
+    for name in names:
+        parts = name.split(".")
+        for cut in range(len(parts), 0, -1):
+            path = _class_path(".".join(parts[:cut]))
+            if path is None:
+                continue
+            types = _types_of(path)
+            found = next((t for t in types if t.name == parts[cut - 1]), None)
+            for part in parts[cut:]:
+                found = found and next((t for t in found.inner if t.name == part), None)
+            if found:
+                return path, _read(path), found
+            outer_found = ".".join(parts[:cut])
+            break
+    hint = (f"'{outer_found}' exists but has no such nested class; jadx may have merged it "
+            "into the outer class." if outer_found
+            else "use get_all_classes to list what exists.")
+    raise HeadlessUnavailable(
+        f"class '{class_name}' not found in the headless decompile — {hint}")
+
+
+def _named(items: list, name: str) -> list:
+    """Members with this name. Case only gets ignored when nothing matches exactly,
+    because obfuscated classes hold both a() and A()."""
+    return ([i for i in items if i.name == name]
+            or [i for i in items if i.name.lower() == name.lower()])
+
+
+def _find_methods(java_type: JavaType, method_name: str) -> List[Method]:
+    base = method_name.split("(", 1)[0].strip()
+    if base == "<init>":
+        return [m for m in java_type.methods if m.is_constructor]
+    found = _named(java_type.methods, base)
+    if not found:
         raise HeadlessUnavailable(
-            f"class '{class_name}' not found in the headless decompile — "
-            "use get_all_classes to list what exists."
-        )
-    return path, path.read_text(encoding="utf-8", errors="replace")
+            f"method '{base}' is not declared in '{java_type.full_name}' — it may be "
+            "inherited; use get_methods_of_class to list what the class declares.")
+    return found
 
 
 def _signed_int(value: Any, default: int = 0) -> int:
@@ -427,106 +492,39 @@ def _paged(items: list, params: Dict[str, Any], data_type: str, items_key: str) 
     }
 
 
-# ── Java-source parsing (best-effort, text-based) ─────────────────────────
-
-_METHOD_RX = re.compile(
-    r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*"
-    r"(?:public|protected|private|static|final|abstract|synchronized|native|default)"
-    r"[^\n{;=]*?\b(?P<name>\w+)\s*\((?P<args>[^)]*)\)\s*(?:throws\s+[\w.$,\s]+)?\s*\{"
-)
-_FIELD_RX = re.compile(
-    r"^\s*(?:public|protected|private|static|final|transient|volatile)"
-    r"[^\n()=;{]*\s+\w+\s*(?:=[^;\n]*)?;"
-)
-_FIELD_NAME_RX = re.compile(r"([A-Za-z_$][\w$]*)\s*(?:\[\s*\]\s*)*(?:=|;)")
-
-
-def _parse_methods(source: str) -> List[Dict[str, Any]]:
-    out = []
-    for i, line in enumerate(source.splitlines()):
-        m = _METHOD_RX.match(line)
-        if m:
-            out.append({
-                "name": m.group("name"),
-                "signature": line.strip().rstrip("{").strip(),
-                "line": i + 1,
-            })
-    return out
-
-
-def _parse_fields(source: str) -> List[Dict[str, Any]]:
-    out = []
-    for i, line in enumerate(source.splitlines()):
-        if _METHOD_RX.match(line):
-            continue  # a declaration line with a { is a method, not a field
-        if _FIELD_RX.match(line) and "(" not in line:
-            names = _FIELD_NAME_RX.findall(line)
-            out.append({
-                "declaration": line.strip(),
-                "name": names[-1] if names else "",
-                "line": i + 1,
-            })
-    return out
-
-
-def _extract_method_source(source: str, method_name: str) -> Optional[str]:
-    """Brace-matched extraction of one method's source, or None.
-
-    Declaration lines (per _METHOD_RX) are preferred so a call site inside
-    another method does not shadow the real declaration.
-    """
-    base_name = method_name.split("(", 1)[0]
-    lines = source.splitlines()
-    candidates = [i for i, line in enumerate(lines)
-                  if (m := _METHOD_RX.match(line)) and m.group("name") == base_name]
-    if not candidates:
-        candidates = [i for i, line in enumerate(lines)
-                      if re.search(rf"\b{re.escape(base_name)}\s*\(", line)]
-    for i in candidates:
-        depth = 0
-        started = False
-        buf = []
-        for j in range(i, len(lines)):
-            buf.append(lines[j])
-            for ch in lines[j]:
-                if ch == "{":
-                    depth += 1
-                    started = True
-                elif ch == "}":
-                    depth -= 1
-            if started and depth <= 0:
-                return "\n".join(buf)
-    return None
-
-
 # ── endpoint handlers (sync; run in worker threads) ───────────────────────
 
 def _h_class_source(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
     class_name = params.get("class_name", "")
-    path, source = _read_class(class_name)
-    return {
+    path, source, java_type = _find_class(class_name)
+    result = {
         "response": source,
-        "class_name": class_name,
+        "class_name": java_type.full_name,
         "source_path": str(path),
         "note": "served from the headless jadx decompile",
     }
+    if all(java_type is not top for top in _types_of(path)):
+        starts = javasource.line_starts(source)
+        first = javasource.line_of(starts, java_type.start)
+        result["response"] = source[starts[first - 1]:java_type.end]
+        result["note"] += f"; nested class, from line {first} of its file"
+    return result
 
 
 def _h_all_classes(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
-    names = sorted(_class_name_of(p) for p in _all_java_files())
+    names = sorted(java_type.full_name for _, java_type in _all_types())
     return _paged(names, params, "class-list", "classes")
 
 
 def _h_methods_of_class(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
-    class_name = params.get("class_name", "")
-    _, source = _read_class(class_name)
-    methods = _parse_methods(source)
-    lines = []
-    for method in methods:
-        lines.append(f"{method['signature']} {class_name}.{method['name']}")
+    _, source, java_type = _find_class(params.get("class_name", ""))
+    starts = javasource.line_starts(source)
+    methods = [{"name": m.name, "signature": m.declaration,
+                "line": javasource.line_of(starts, m.name_at)} for m in java_type.methods]
     return {
-        "response": "\n".join(lines),
-        "class_name": class_name,
+        "response": "\n".join(
+            f"{m['signature']} {java_type.full_name}.{m['name']}" for m in methods),
+        "class_name": java_type.full_name,
         "methods": methods,
         "total": len(methods),
         "note": "parsed from Java source text (best-effort)",
@@ -534,12 +532,13 @@ def _h_methods_of_class(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[st
 
 
 def _h_fields_of_class(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
-    class_name = params.get("class_name", "")
-    _, source = _read_class(class_name)
-    fields = _parse_fields(source)
+    _, source, java_type = _find_class(params.get("class_name", ""))
+    starts = javasource.line_starts(source)
+    fields = [{"declaration": f.declaration, "name": f.name,
+               "line": javasource.line_of(starts, f.name_at)} for f in java_type.fields]
     return {
         "response": "\n".join(f["declaration"] for f in fields),
-        "class_name": class_name,
+        "class_name": java_type.full_name,
         "fields": fields,
         "total": len(fields),
         "note": "parsed from Java source text (best-effort)",
@@ -547,81 +546,120 @@ def _h_fields_of_class(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str
 
 
 def _h_method_by_name(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
-    class_name = params.get("class_name", "")
     method_name = params.get("method_name", "")
-    _, source = _read_class(class_name)
-    code = _extract_method_source(source, method_name)
-    if code is None:
-        return {
-            "error": f"method '{method_name}' not found in '{class_name}' (headless text extraction)",
-            "headless": True,
-        }
-    return {
-        "class_name": class_name,
-        "method_name": method_name.split("(", 1)[0],
-        "decl": "",
-        "code": code,
-        "note": "brace-matched extraction from the decompiled Java source",
+    signature = params.get("method_signature") or ""
+    if not signature and "(" in method_name:
+        signature = method_name[method_name.index("("):]
+    _, source, java_type = _find_class(params.get("class_name", ""))
+    found = _find_methods(java_type, method_name)
+    overloads = [m.declaration for m in found]
+    if signature:
+        wanted = javasource.parse_signature(signature)
+        if wanted is None:
+            return {"error": f"cannot read method_signature '{signature}'; write it like "
+                             "'(I)V' or '(int, java.lang.String)'", "headless": True}
+        found = [m for m in found
+                 if javasource.matches_signature(m, wanted, java_type.type_vars)]
+        if not found:
+            return {"error": f"no overload of '{method_name}' in '{java_type.full_name}' "
+                             f"matches '{signature}'", "overloads": overloads, "headless": True}
+    method = found[0]
+    starts = javasource.line_starts(source)
+    first = javasource.line_of(starts, method.start)
+    result = {
+        "class_name": java_type.full_name,
+        "method_name": method.name,
+        "decl": method.declaration,
+        "code": source[starts[first - 1]:method.end],
+        "note": "extracted from the decompiled Java source",
     }
-
-
-def _grep_sources(pattern: str, first_per_class: bool = False) -> tuple[List[Dict[str, Any]], bool]:
-    """Find lines containing `pattern`; returns (matches, truncated).
-
-    Stops after MAX_GREP_MATCHES. `truncated` is True only when at least one
-    more match exists. With first_per_class, a class counts once however many
-    lines match, so one busy class cannot use up the limit.
-    """
-    rx = re.compile(re.escape(pattern), re.IGNORECASE)
-    matches = []
-    for path in _all_java_files():
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-            for i, line in enumerate(text.splitlines(), 1):
-                if rx.search(line):
-                    if len(matches) >= MAX_GREP_MATCHES:
-                        return matches, True
-                    matches.append({
-                        "class_name": _class_name_of(path),
-                        "file": str(path),
-                        "line": i,
-                        "snippet": line.strip()[:240],
-                    })
-                    if first_per_class:
-                        break
-        except OSError:
-            continue
-    return matches, False
+    if len(found) > 1:
+        result["overloads"] = [m.declaration for m in found]
+        result["note"] += (f"; {len(found)} overloads match and this is the first, pass "
+                           "method_signature to choose")
+    return result
 
 
 def _mark_truncated(result: Dict[str, Any], truncated: bool) -> None:
     if truncated:
         result["truncated"] = True
         result["truncated_note"] = (
-            f"stopped after {MAX_GREP_MATCHES} matches; more exist, so 'total' is a "
+            f"stopped after {MAX_MATCHES} matches; more exist, so 'total' is a "
             "minimum. Use a more specific term."
         )
+
+
+def _line_at(source: str, start: int) -> str:
+    """The line starting at an offset, trimmed for display."""
+    end = source.find("\n", start)
+    return source[start:end if end >= 0 else None].strip()[:240]
+
+
+def _method_hit(java_type: JavaType, needle: str) -> Optional[Method]:
+    """First method whose name contains the text. A constructor carries the class name."""
+    return next((m for m in java_type.methods if needle in m.name.lower()), None)
 
 
 def _h_search_method(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
     name = params.get("method_name", "")
     if not name:
         return {"error": "Missing 'method_name' parameter.", "headless": True}
-    found, truncated = _grep_sources(name, first_per_class=True)
-    matches = [
-        {"class_name": m["class_name"], "first_seen": m["snippet"], "file": m["file"]}
-        for m in found
-    ]
-    classes = [m["class_name"] for m in matches]
+    needle = name.split("(", 1)[0].strip().lower()
+    matches: List[Dict[str, Any]] = []
+    truncated = False
+    for path, java_type in _all_types():
+        hit = _method_hit(java_type, needle)
+        if hit is None:
+            continue
+        if len(matches) >= MAX_MATCHES:
+            truncated = True
+            break
+        matches.append({"class_name": java_type.full_name, "first_seen": hit.declaration,
+                        "file": str(path)})
     result = {
-        "response": "\n".join(classes),
+        "response": "\n".join(m["class_name"] for m in matches),
         "method_name": name,
         "matches": matches,
         "total": len(matches),
-        "note": "text-based search over the headless decompile (approximate)",
+        "note": "classes declaring a matching method, from the headless decompile",
     }
     _mark_truncated(result, truncated)
     return result
+
+
+_SEARCH_SCOPES = {"class": "class", "class_name": "class", "method": "method",
+                  "method_name": "method", "field": "field", "field_name": "field",
+                  "code": "code", "comment": "comment"}
+
+
+def _search_hit(java_type: JavaType, source: str, scopes: set, needle: str,
+                top_level: bool) -> Optional[Dict[str, Any]]:
+    """The first scope in which a class matches. Text scopes cover the whole file, so
+    they are reported once, for its top-level class."""
+    if "class" in scopes:
+        # A dotted term can only be meant for the full name.
+        name = java_type.full_name if "." in needle else java_type.name
+        if needle in name.lower():
+            return {"scope": "class", "snippet": java_type.full_name}
+    if "method" in scopes and (method := _method_hit(java_type, needle)):
+        return {"scope": "method", "snippet": method.declaration[:240]}
+    if "field" in scopes:
+        hit = next((f for f in java_type.fields if needle in f.name.lower()), None)
+        if hit:
+            return {"scope": "field", "snippet": hit.declaration[:240]}
+    if top_level and "code" in scopes and needle in source.lower():
+        for i, line in enumerate(source.splitlines(), 1):
+            if needle in line.lower():
+                return {"scope": "code", "line": i, "snippet": line.strip()[:240]}
+    if top_level and "comment" in scopes and needle in source.lower():
+        for comment in javasource.comments(source):
+            at = comment.group().lower().find(needle)
+            if at >= 0:
+                at += comment.start()
+                begin = source.rfind("\n", 0, at) + 1
+                return {"scope": "comment", "line": source.count("\n", 0, at) + 1,
+                        "snippet": _line_at(source, begin)}
+    return None
 
 
 def _h_search_classes(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
@@ -629,68 +667,185 @@ def _h_search_classes(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str,
     if not term:
         return {"error": "Missing 'search_term' parameter.", "headless": True}
     package = params.get("package", "") or ""
-    scopes = {s.strip().lower() for s in (params.get("search_in", "code") or "code").split(",") if s.strip()}
-    needle = term.lower()
+    asked = [s.strip().lower() for s in (params.get("search_in") or "code").split(",") if s.strip()]
+    unknown = [s for s in asked if s not in _SEARCH_SCOPES]
+    if unknown:
+        return {"error": f"unknown search_in scope: {', '.join(unknown)}. "
+                         "Use class, method, field, code or comment.", "headless": True}
+    scopes = {_SEARCH_SCOPES[s] for s in asked} or {"code"}
     classes = []
-    for path in _all_java_files():
-        cname = _class_name_of(path)
+    source, read_path = "", None
+    for path, java_type in _all_types():
+        cname = java_type.full_name
         if package and cname != package and not cname.startswith(package + "."):
             continue
-        try:
-            source = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        hit = None
-        if "class" in scopes and needle in cname.lower():
-            hit = {"class_name": cname, "scope": "class", "snippet": cname}
-        elif "code" in scopes and needle in source.lower():
-            for i, line in enumerate(source.splitlines(), 1):
-                if needle in line.lower():
-                    hit = {"class_name": cname, "scope": "code", "line": i, "snippet": line.strip()[:240]}
-                    break
-        elif "method" in scopes and needle in {m["name"].lower() for m in _parse_methods(source)}:
-            hit = {"class_name": cname, "scope": "method", "snippet": f"method named '{term}'"}
-        elif "field" in scopes and needle in {f["name"].lower() for f in _parse_fields(source) if f["name"]}:
-            hit = {"class_name": cname, "scope": "field", "snippet": f"field named '{term}'"}
+        top_level = path != read_path
+        if top_level:
+            read_path = path
+            if scopes & {"code", "comment"}:
+                try:
+                    source = _read(path)
+                except OSError:
+                    source = ""
+        hit = _search_hit(java_type, source, scopes, term.lower(), top_level)
         if hit:
-            classes.append(hit)
+            classes.append({"class_name": cname, **hit})
     result = _paged(classes, params, "class-list", "classes")
-    result["note"] = "text-based search over the headless decompile (approximate)"
+    result["note"] = "searched the headless decompile"
     return result
 
 
+# ── cross-references ──────────────────────────────────────────────────────
+
+def _full_name_rx(java_type: JavaType) -> str:
+    """The class's full name, but not as the prefix of one of its nested classes.
+
+    The decompile is made with --no-imports, so other classes are always written in full.
+    """
+    nested = "|".join(re.escape(t.name) for t in java_type.inner)
+    not_nested = rf"(?!\.(?:{nested})(?![\w$]))" if nested else ""
+    return rf"(?<![\w$.]){re.escape(java_type.full_name)}(?![\w$]){not_nested}"
+
+
+def _argument_count(text: str, paren: int) -> Optional[int]:
+    """Number of call arguments, or None when the text is not simple enough to tell."""
+    depth, start = 0, paren + 1
+    for i in range(paren, len(text)):
+        if text[i] in "([{":
+            depth += 1
+        elif text[i] in ")]}":
+            depth -= 1
+            if depth == 0:
+                inner = text[start:i]
+                # '<' may open generic arguments or be a comparison.
+                return None if "<" in inner else len(javasource.split_top_level(inner))
+    return None
+
+
+def _call_filter(java_type: JavaType, methods: List[Method]):
+    """Build a check that rejects calls which cannot reach any of these overloads."""
+    counts = {len(m.params) for m in methods}
+    varargs = any("..." in m.declaration for m in methods)
+    static = all(re.search(r"\bstatic\b", m.declaration.split("(")[0]) for m in methods)
+
+    def accepts(text: str, match: "re.Match[str]", same_file: bool) -> bool:
+        before = text[max(0, match.start() - 400):match.start()].rstrip()
+        qualified = before.endswith((".", "::"))
+        if static and not (before.endswith((java_type.full_name + ".", java_type.full_name + "::"))
+                           or (same_file and not qualified)):
+            return False
+        if match.group().endswith("("):
+            count = _argument_count(text, match.end() - 1)
+            if count is not None and count not in counts and not varargs:
+                return False
+        return True
+    return accepts
+
+
 def _h_xrefs(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
-    # text-based approximation: grep the symbol across sources
-    symbol = (params.get("method_name") or params.get("field_name")
-              or params.get("class_name") or "")
-    if not symbol:
-        return {"error": "Missing target class/method/field parameter.", "headless": True}
-    simple = symbol.split(".")[-1].split("$")[-1]
-    target_class = params.get("class_name", "")
-    target_method = params.get("method_name", "")
-    target_field = params.get("field_name", "")
-    refs = []
-    found, truncated = _grep_sources(simple)
-    for m in found:
-        # Skip the declaration line in the target class itself.
-        if m["class_name"] == target_class:
-            snippet = m["snippet"]
-            if target_method and re.match(
-                rf".*\b{re.escape(target_method.split('(', 1)[0])}\s*\(", snippet
-            ):
+    method_name = params.get("method_name") or ""
+    field_name = params.get("field_name") or ""
+    target_path, _, target = _find_class(params.get("class_name", ""))
+    full_name = _full_name_rx(target)
+    accepts = None
+    members: list = []
+    needle = target.full_name
+
+    if method_name:
+        members = _find_methods(target, method_name)
+        if members and members[0].is_constructor or method_name == "<init>":
+            rx = re.compile(rf"\bnew\s+{full_name}|{full_name}::new\b")
+        else:
+            needle = members[0].name
+            name = re.escape(needle)
+            rx = re.compile(rf"(?<![\w$]){name}\s*\(|(?<=::){name}(?![\w$])")
+            accepts = _call_filter(target, members)
+    elif field_name:
+        members = _named(target.fields, field_name)
+        if not members:
+            raise HeadlessUnavailable(
+                f"field '{field_name}' is not declared in '{target.full_name}' — it may be "
+                "inherited; use get_fields_of_class to list what the class declares.")
+        needle = members[0].name
+        rx = re.compile(rf"(?<![\w$]){re.escape(needle)}(?![\w$])(?!\s*\()")
+    else:
+        rx = re.compile(full_name)
+
+    # One- and two-letter names from an obfuscator match all over the app, so files that
+    # never name the target class would add nearly nothing but noise.
+    only_likely = bool(members) and len(needle) < 3
+    private = bool(members) and all(
+        re.search(r"\bprivate\b", m.declaration.split("(")[0]) for m in members)
+    static_field = bool(field_name) and "static" in members[0].declaration.split()
+
+    likely: List[Dict[str, Any]] = []
+    possible: List[Dict[str, Any]] = []
+    truncated = False
+    root = _sources_dir().resolve()
+    for path in _all_java_files():
+        same_file = path == target_path
+        if private and not same_file:
+            continue
+        try:
+            source = _read(path)
+            if needle not in source:
                 continue
-            if target_field and re.search(rf"\b{re.escape(target_field)}\b\s*(?:=|;)", snippet):
+            types = _types_of(path, root)
+        except OSError:
+            continue
+        text = javasource.mask(source)
+        mentions = same_file or re.search(full_name, text) is not None
+        if not mentions:
+            if only_likely:
                 continue
-        refs.append({
-            "class": m["class_name"],
-            "method": "",
-            "class_name": m["class_name"],
-            "file": m["file"],
-            "line": m["line"],
-            "snippet": m["snippet"],
-        })
-    result = _paged(refs, params, "xrefs", "references")
-    result["note"] = "text-based xrefs over the headless decompile (approximate — no call-graph)"
+            if len(possible) > MAX_MATCHES:
+                truncated = True    # enough of these; keep looking for likely ones only
+                continue
+        declared = {m.name_at for top in types for t in top.walk()
+                    for m in [t, *t.methods, *t.fields]}
+        starts = javasource.line_starts(source)
+        seen_lines = set()
+        for match in rx.finditer(text):
+            if match.start() in declared:
+                continue
+            if accepts and not accepts(text, match, same_file):
+                continue
+            if field_name:
+                if not same_file and text[match.start() - 1] != ".":
+                    continue    # a bare name in another file is that file's own variable
+                before = text[max(0, match.start() - 400):match.start()]
+                if static_field and before.endswith(".") and not before.endswith(
+                        (target.full_name + ".", "this.")):
+                    continue
+            line = javasource.line_of(starts, match.start())
+            if line in seen_lines:
+                continue
+            owner, method = javasource.enclosing(types, match.start())
+            if owner is None:
+                continue
+            seen_lines.add(line)
+            (likely if mentions else possible).append({
+                "class": owner.full_name,
+                "method": ("<init>" if method.is_constructor else method.name) if method else "",
+                "class_name": owner.full_name,
+                "file": str(path),
+                "line": line,
+                "snippet": _line_at(source, starts[line - 1]),
+                "match": "likely" if mentions else "possible",
+            })
+        if len(likely) > MAX_MATCHES:
+            truncated = True
+            break
+    refs = likely + possible
+    truncated = truncated or len(refs) > MAX_MATCHES
+    result = _paged(refs[:MAX_MATCHES], params, "xrefs", "references")
+    result["note"] = ("approximate: matched by name in the decompiled source, not by call graph. "
+                      "'likely' references are in files that also name the target class; "
+                      "'possible' ones may belong to another class. Calls made through a parent "
+                      "class or interface method are not followed.")
+    if only_likely:
+        result["note"] += (f" '{needle}' is too short to search app-wide, so only files that "
+                           "name the target class were used; callers elsewhere are not listed.")
     _mark_truncated(result, truncated)
     return result
 
@@ -732,19 +887,18 @@ def _h_manifest(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _h_strings(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
+    """The default strings.xml, as the plugin returns. Translations stay one call away."""
+    base = _resources_dir()
+    default = base / "res/values/strings.xml"
     entries = []
-    res_dir = _resources_dir() / "res"
-    for path in sorted(res_dir.glob("values*/strings.xml")) if res_dir.is_dir() else []:
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        entries.append({
-            "file": path.relative_to(_resources_dir()).as_posix(),
-            "content": text,
-        })
+    if default.is_file():
+        entries.append({"file": "res/values/strings.xml", "content": _read(default)})
     result = _paged(entries, params, "resource/strings-xml", "strings")
-    result["headless"] = True
+    translated = len(list(base.glob("res/values-*/strings.xml")))
+    if translated:
+        result["note"] = (f"default language only; {translated} other strings.xml files exist. "
+                          "Read one with get_resource_file, for example "
+                          "'res/values-fr/strings.xml'.")
     return result
 
 
@@ -805,8 +959,9 @@ def _is_likely_library(package: str) -> bool:
 
 def _h_package_tree(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
     counts: Dict[str, int] = {}
-    for path in _all_java_files():
-        parts = path.relative_to(_sources_dir()).parts[:-1]
+    root = _sources_dir().resolve()
+    for path, _ in _all_types():
+        parts = path.relative_to(root).parts[:-1]
         pkg = ".".join(parts) if parts else "(default)"
         counts[pkg] = counts.get(pkg, 0) + 1
     packages = [
@@ -833,7 +988,7 @@ def _main_app_class_names() -> List[str]:
     if not pkg:
         return []
     return sorted(
-        c for c in (_class_name_of(p) for p in _all_java_files())
+        c for c in (java_type.full_name for _, java_type in _all_types())
         if c == pkg or c.startswith(pkg + ".")
     )
 
@@ -849,13 +1004,14 @@ def _h_main_app_classes_names(params: Dict[str, Any], info: Dict[str, Any]) -> D
 
 
 def _h_main_app_classes_code(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
+    pkg = _main_package()
+    root = _sources_dir().resolve()
     items = []
-    for cname in _main_app_class_names():
-        try:
-            _, source = _read_class(cname)
-        except HeadlessUnavailable:
-            continue
-        items.append({"name": cname, "type": "code/java", "content": source})
+    # One entry per file: nested classes are part of their outer class's source.
+    for path in _all_java_files() if pkg else []:
+        cname = _class_name_of(path, root)
+        if cname == pkg or cname.startswith(pkg + "."):
+            items.append({"name": cname, "type": "code/java", "content": _read(path)})
     return _paged(items, params, "application-classes", "classes")
 
 
@@ -917,7 +1073,7 @@ def _h_main_activity(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, 
     cname = launcher or fallback
     if not cname:
         return {"error": "no MAIN/LAUNCHER activity found in the manifest", "headless": True}
-    _, source = _read_class(cname)
+    _, source, _ = _find_class(cname)
     return {
         "name": cname,
         "type": "code/java",

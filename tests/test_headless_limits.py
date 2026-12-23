@@ -17,7 +17,7 @@ class LimitTests(unittest.IsolatedAsyncioTestCase):
         self.root = Path(tmp.name)
         self.pkg = self.root / "sources/a"
         self.pkg.mkdir(parents=True)
-        for target, value in (("_cache_dir", lambda: self.root), ("MAX_GREP_MATCHES", 5),
+        for target, value in (("_cache_dir", lambda: self.root), ("MAX_MATCHES", 5),
                               ("_decompile_locked", lambda: {}), ("_runtime", {"apk": None})):
             p = patch.object(headless, target, value)
             p.start()
@@ -25,7 +25,8 @@ class LimitTests(unittest.IsolatedAsyncioTestCase):
 
     def _classes(self, count, lines=1):
         for i in range(count):
-            (self.pkg / f"C{i}.java").write_text("target();\n" * lines)
+            (self.pkg / f"C{i}.java").write_text(
+                f"class C{i} {{\n" + "    void target() {\n    }\n" * lines + "}\n")
 
     def _ask(self, endpoint, **params):
         return headless._handle_sync(endpoint, params, post=False)
@@ -54,8 +55,10 @@ class LimitTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_flags_reach_the_tool_result(self):
         self._classes(6)
+        (self.pkg / "Y.java").write_text(
+            "class Y {\n void target() {\n" + "  this.target();\n" * 9 + " }\n}\n")
         with patch.object(xrefs_tools, "get_from_jadx", headless.handle_get):
-            xrefs = await xrefs_tools.get_xrefs_to_method("x.Y", "target")
+            xrefs = await xrefs_tools.get_xrefs_to_method("a.Y", "target")
         self.assertTrue(xrefs["headless"])
         self.assertTrue(xrefs["truncated"])
         self.assertIn("approximate", xrefs["note"])

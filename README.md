@@ -118,9 +118,10 @@ If nothing answers on the plugin's port, the server switches to headless mode by
 It is not a full replacement for the GUI:
 
 - Most real apps have a few methods jadx cannot decompile. `jadx_mode` reports how many as `decompile_errors`, and those methods hold a JADX error comment instead of code.
-- Searches and cross-references match text and do not follow a call graph. Expect noise on short, obfuscated names.
+- Cross-references match names and argument counts in the decompiled source. They do not follow a call graph. Each one is marked `likely` (the file also names the target class) or `possible`. For one- and two-letter names only the likely ones are listed.
 - Method searches stop at 500 classes and cross-references at 500 matches. When that happens the result says `"truncated": true`.
-- Method and field lists are parsed from the Java source and can miss unusual declarations.
+- Classes, methods and fields are read from the Java source. Classes that jadx merged into others are not listed, and static initialisers are not shown as methods.
+- `get_strings` returns the default language, like the GUI. Fetch a translation with `get_resource_file`, for example `res/values-fr/strings.xml`.
 
 Every headless result carries `"headless": true`, so you can tell which backend answered.
 
