@@ -34,11 +34,10 @@ check the package name.
   than the server (6.4.1 has no comment endpoints).
 
 Headless only: results carry `"headless": true`. Methods, fields, searches and xrefs are
-text matches, not a call graph. Searches stop at 500 matches without saying so, so a total
-of 500 means "at least 500". `search_in="method"` and `"field"` need the exact name, and
+text matches, not a call graph. `"truncated": true` means more matches exist than were returned, so
+narrow the term before concluding anything from the total. `search_in="method"` and `"field"` need the exact name, and
 comment scope is not searched. Smali, renames, comments and
-debugger tools need the GUI. Do not set `JADX_MCP_HEADLESS_REFRESH=1`: it decompiles again
-on every call. If `jadx_mode` shows `decompile_errors`, that
+debugger tools need the GUI. If `jadx_mode` shows `decompile_errors`, that
 many problems were hit; the affected methods hold a JADX error comment instead of code, so
 do not read a missing body as an empty method.
 

@@ -119,7 +119,7 @@ It is not a full replacement for the GUI:
 
 - Most real apps have a few methods jadx cannot decompile. `jadx_mode` reports how many as `decompile_errors`, and those methods hold a JADX error comment instead of code.
 - Searches and cross-references match text and do not follow a call graph. Expect noise on short, obfuscated names.
-- Searches stop at 500 matches, so read a total of 500 as "500 or more".
+- Method searches stop at 500 classes and cross-references at 500 matches. When that happens the result says `"truncated": true`.
 - Method and field lists are parsed from the Java source and can miss unusual declarations.
 
 Every headless result carries `"headless": true`, so you can tell which backend answered.
@@ -139,8 +139,9 @@ Headless mode reads these environment variables:
 - `JADX_MCP_HEADLESS_APK`: an APK to use by default, if you always work on the same one.
 - `JADX_MCP_JADX_BIN`: path to jadx, if it is not on your `PATH`.
 - `JADX_MCP_HOME`: where to put the cache folder instead of `~/.cache`.
+- `JADX_MCP_HEADLESS_REFRESH=1`: decompile again once per server start instead of using the cache.
 
-To decompile an APK again, call `headless_set_apk` with `refresh=True`.
+To decompile an APK again during a session, call `headless_set_apk` with `refresh=True`.
 
 ## Staying safe
 

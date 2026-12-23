@@ -79,6 +79,9 @@ last_mode: Dict[str, Any] = {"mode": "unknown", "detail": "no call made yet"}
 # called before it finishes report "decompilation in progress" honestly.
 _state_lock = threading.RLock()
 _decompile_lock = threading.Lock()
+# APKs already refreshed because of JADX_MCP_HEADLESS_REFRESH=1, so the variable
+# forces one fresh decompile per server process rather than one per tool call.
+_env_refreshed: set = set()
 _runtime: Dict[str, Any] = {"apk": None}
 _status: Dict[str, Any] = {"state": "idle", "apk": None, "detail": "", "generation": 0}
 
@@ -239,7 +242,8 @@ def _decompile_for(apk: Optional[str], refresh: bool = False) -> Dict[str, Any]:
     active = active_apk()
     # _cache_dir() is monkeypatched by tests; use it for the active APK.
     out = _cache_dir() if active == apk else _cache_dir_for(apk)
-    fresh = bool(refresh) or os.environ.get(REFRESH_ENV) == "1"
+    env_refresh = os.environ.get(REFRESH_ENV) == "1" and apk not in _env_refreshed
+    fresh = bool(refresh) or env_refresh
     if not fresh and _has_cached_sources(out):
         java_files = list((out / "sources").rglob("*.java")) if (out / "sources").is_dir() else []
         return {
@@ -298,6 +302,7 @@ def _decompile_for(apk: Optional[str], refresh: bool = False) -> Dict[str, Any]:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
 
+    _env_refreshed.add(apk)
     log.info("headless decompile complete: %s", out)
     java_files = list((out / "sources").rglob("*.java")) if (out / "sources").is_dir() else []
     return {
@@ -560,7 +565,13 @@ def _h_method_by_name(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str,
     }
 
 
-def _grep_sources(pattern: str) -> List[Dict[str, Any]]:
+def _grep_sources(pattern: str, first_per_class: bool = False) -> tuple[List[Dict[str, Any]], bool]:
+    """Find lines containing `pattern`; returns (matches, truncated).
+
+    Stops after MAX_GREP_MATCHES. `truncated` is True only when at least one
+    more match exists. With first_per_class, a class counts once however many
+    lines match, so one busy class cannot use up the limit.
+    """
     rx = re.compile(re.escape(pattern), re.IGNORECASE)
     matches = []
     for path in _all_java_files():
@@ -568,38 +579,49 @@ def _grep_sources(pattern: str) -> List[Dict[str, Any]]:
             text = path.read_text(encoding="utf-8", errors="replace")
             for i, line in enumerate(text.splitlines(), 1):
                 if rx.search(line):
+                    if len(matches) >= MAX_GREP_MATCHES:
+                        return matches, True
                     matches.append({
                         "class_name": _class_name_of(path),
                         "file": str(path),
                         "line": i,
                         "snippet": line.strip()[:240],
                     })
-                    if len(matches) >= MAX_GREP_MATCHES:
-                        return matches
+                    if first_per_class:
+                        break
         except OSError:
             continue
-    return matches
+    return matches, False
+
+
+def _mark_truncated(result: Dict[str, Any], truncated: bool) -> None:
+    if truncated:
+        result["truncated"] = True
+        result["truncated_note"] = (
+            f"stopped after {MAX_GREP_MATCHES} matches; more exist, so 'total' is a "
+            "minimum. Use a more specific term."
+        )
 
 
 def _h_search_method(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
     name = params.get("method_name", "")
     if not name:
         return {"error": "Missing 'method_name' parameter.", "headless": True}
-    seen: set = set()
-    matches = []
-    for m in _grep_sources(name):
-        if m["class_name"] in seen:
-            continue
-        seen.add(m["class_name"])
-        matches.append({"class_name": m["class_name"], "first_seen": m["snippet"], "file": m["file"]})
+    found, truncated = _grep_sources(name, first_per_class=True)
+    matches = [
+        {"class_name": m["class_name"], "first_seen": m["snippet"], "file": m["file"]}
+        for m in found
+    ]
     classes = [m["class_name"] for m in matches]
-    return {
+    result = {
         "response": "\n".join(classes),
         "method_name": name,
         "matches": matches,
         "total": len(matches),
         "note": "text-based search over the headless decompile (approximate)",
     }
+    _mark_truncated(result, truncated)
+    return result
 
 
 def _h_search_classes(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
@@ -632,10 +654,8 @@ def _h_search_classes(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str,
             hit = {"class_name": cname, "scope": "field", "snippet": f"field named '{term}'"}
         if hit:
             classes.append(hit)
-            if len(classes) >= MAX_GREP_MATCHES:
-                break
     result = _paged(classes, params, "class-list", "classes")
-    result["headless_note"] = "text-based"
+    result["note"] = "text-based search over the headless decompile (approximate)"
     return result
 
 
@@ -650,7 +670,8 @@ def _h_xrefs(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
     target_method = params.get("method_name", "")
     target_field = params.get("field_name", "")
     refs = []
-    for m in _grep_sources(simple):
+    found, truncated = _grep_sources(simple)
+    for m in found:
         # Skip the declaration line in the target class itself.
         if m["class_name"] == target_class:
             snippet = m["snippet"]
@@ -670,6 +691,7 @@ def _h_xrefs(params: Dict[str, Any], info: Dict[str, Any]) -> Dict[str, Any]:
         })
     result = _paged(refs, params, "xrefs", "references")
     result["note"] = "text-based xrefs over the headless decompile (approximate — no call-graph)"
+    _mark_truncated(result, truncated)
     return result
 
 

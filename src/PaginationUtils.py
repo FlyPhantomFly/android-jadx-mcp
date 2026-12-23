@@ -181,6 +181,12 @@ class PaginationUtils:
             }
         }
 
+        # Carry over what the backend says about the result itself, so callers can
+        # tell headless (approximate) and cut-off results apart from complete ones.
+        for key in ("headless", "truncated", "truncated_note", "note"):
+            if key in parsed_response:
+                result[key] = parsed_response[key]
+
         # Add navigation helpers if available
         if "next_offset" in pagination_info:
             result["pagination"]["next_offset"] = pagination_info["next_offset"]
