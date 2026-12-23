@@ -56,6 +56,11 @@ MAX_GREP_MATCHES = 500
 ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
 _CACHE_MARKER = ".headless-complete"
 
+# jadx exits 3 when it finished but some methods could not be decompiled. The
+# output is usable: the affected methods carry a JADX error comment instead of code.
+_JADX_EXIT_PARTIAL = 3
+_ERROR_COUNT_RX = re.compile(r"finished with errors, count: (\d+)")
+
 # Endpoints that only the live JADX-GUI plugin can serve.
 GUI_REQUIRED_ENDPOINTS = {
     "current-class", "selected-text", "smali-of-class",
@@ -201,6 +206,16 @@ def gui_required(endpoint: str) -> Dict[str, Any]:
     }
 
 
+def _cached_error_count(out: Path) -> int:
+    """How many decompile errors jadx reported for a cached tree (0 = clean)."""
+    try:
+        text = (out / _CACHE_MARKER).read_text(encoding="utf-8")
+    except OSError:
+        return 0
+    m = re.search(r"errors=(\d+)", text)
+    return int(m.group(1)) if m else 0
+
+
 def _has_cached_sources(out: Path) -> bool:
     sources = out / "sources"
     if (out / _CACHE_MARKER).is_file():
@@ -231,6 +246,7 @@ def _decompile_for(apk: Optional[str], refresh: bool = False) -> Dict[str, Any]:
             "apk": apk,
             "cache_dir": str(out),
             "classes": len(java_files),
+            "decompile_errors": _cached_error_count(out),
             "fresh": fresh,
         }
 
@@ -262,13 +278,19 @@ def _decompile_for(apk: Optional[str], refresh: bool = False) -> Dict[str, Any]:
             raise HeadlessUnavailable(
                 f"failed to run jadx ('{jadx_bin}'): {type(exc).__name__}: {exc}"
             ) from exc
-        if proc.returncode != 0:
+        errors = 0
+        if proc.returncode == _JADX_EXIT_PARTIAL and any((tmp / "sources").rglob("*.java")):
+            m = _ERROR_COUNT_RX.search(f"{proc.stdout}\n{proc.stderr}")
+            errors = int(m.group(1)) if m else 1
+            log.warning("jadx could not decompile everything in %s (%d errors)", apk, errors)
+        elif proc.returncode != 0:
             raise HeadlessUnavailable(
                 f"headless jadx decompile failed (exit {proc.returncode}): "
-                f"{(proc.stderr or proc.stdout).strip()[:500]}"
+                f"{(proc.stderr or proc.stdout).strip()[-500:]}"
             )
 
-        (tmp / _CACHE_MARKER).write_text("ok\n", encoding="utf-8")
+        (tmp / _CACHE_MARKER).write_text(
+            f"errors={errors}\n" if errors else "ok\n", encoding="utf-8")
         if out.exists():
             shutil.rmtree(out, ignore_errors=True)
         tmp.rename(out)
@@ -282,6 +304,7 @@ def _decompile_for(apk: Optional[str], refresh: bool = False) -> Dict[str, Any]:
         "apk": apk,
         "cache_dir": str(out),
         "classes": len(java_files),
+        "decompile_errors": errors,
         "fresh": fresh,
     }
 
@@ -990,6 +1013,13 @@ def mode_report() -> Dict[str, Any]:
         report["runtime_override"] = _runtime["apk"] or ""
         report["state"] = _status["state"]
         report["cache_dir"] = str(_cache_dir())
+        errors = _cached_error_count(_cache_dir()) if active else 0
+        if errors:
+            report["decompile_errors"] = errors
+            report["note"] = (
+                f"jadx reported {errors} decompile errors. Everything else is "
+                "available; affected methods contain a JADX error comment instead of code."
+            )
         if _status["state"] == "failed":
             report["detail"] = _status.get("detail", "")
         return report

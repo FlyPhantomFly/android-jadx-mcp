@@ -4,7 +4,7 @@
 
 android-jadx-mcp is an MCP server that lets an AI assistant read decompiled Android apps through [jadx](https://github.com/skylot/jadx). Give it an APK and ask in plain language: *where does this app start, what does this class do, and who calls it?*
 
-There are **36 tools**. With JADX-GUI open, the assistant works in your live project and can rename things and leave comments. With it closed, 23 of the tools can work from the jadx command line instead, though [many real apps don't load that way yet](#headless-mode).
+There are **36 tools**. With JADX-GUI open, the assistant works in your live project and can rename things and leave comments. With it closed, 23 of the tools still work, because the server runs the jadx command line itself ([with some limits](#headless-mode)).
 
 This is a fork of [zinja-coder/jadx-mcp-server](https://github.com/zinja-coder/jadx-mcp-server), maintained separately.
 
@@ -16,7 +16,7 @@ The fork starts from upstream v6.5.0. I needed it to work without a GUI open, an
 
 | | Upstream v6.5.0 | This fork |
 | --- | --- | --- |
-| JADX-GUI closed | every tool returns a connection error | 23 tools can run from a headless decompile ([with limits](#headless-mode)) |
+| JADX-GUI closed | every tool returns a connection error | 23 tools keep working from a headless decompile |
 | Choosing an APK | open it in the GUI | `headless_set_apk`, or open it in the GUI |
 | Seeing which backend is in use | not available | `jadx_mode` |
 | Listing with `count=0` ("all") | stops at 100 items | returns everything, as documented |
@@ -117,7 +117,7 @@ If nothing answers on the plugin's port, the server switches to headless mode by
 
 It is not a full replacement for the GUI:
 
-- **Many real apps fail to load.** jadx reports an error if even one method fails to decompile, and the server currently treats that as a failed run. A tiny demo app loaded fine in testing, but two ordinary open-source apps did not. If `jadx_mode` says `failed (exit 3)`, open the APK in JADX-GUI.
+- Most real apps have a few methods jadx cannot decompile. `jadx_mode` reports how many as `decompile_errors`, and those methods hold a JADX error comment instead of code.
 - Searches and cross-references match text and do not follow a call graph. Expect noise on short, obfuscated names.
 - Searches stop at 500 matches, so read a total of 500 as "500 or more".
 - Method and field lists are parsed from the Java source and can miss unusual declarations.

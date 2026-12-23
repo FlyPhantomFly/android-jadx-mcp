@@ -38,8 +38,9 @@ text matches, not a call graph. Searches stop at 500 matches without saying so, 
 of 500 means "at least 500". `search_in="method"` and `"field"` need the exact name, and
 comment scope is not searched. Smali, renames, comments and
 debugger tools need the GUI. Do not set `JADX_MCP_HEADLESS_REFRESH=1`: it decompiles again
-on every call. A decompile "failed (exit 3)" means jadx hit some bad methods, not that the
-APK is unreadable; use the GUI or the jadx CLI for that APK.
+on every call. If `jadx_mode` shows `decompile_errors`, that
+many problems were hit; the affected methods hold a JADX error comment instead of code, so
+do not read a missing body as an empty method.
 
 ## 3. Work from wide to narrow
 
