@@ -1,3 +1,5 @@
+<img src="docs/banner.svg" alt="android-jadx-mcp: the winged phantom split by lightning, dex bytes on one side and decompiled Java on the other" width="100%">
+
 # android-jadx-mcp
 
 [![tests](https://img.shields.io/github/actions/workflow/status/FlyPhantomFly/android-jadx-mcp/wheel-build.yml?branch=main&style=flat-square&label=tests&color=10b981)](https://github.com/FlyPhantomFly/android-jadx-mcp/actions) [![python](https://img.shields.io/badge/python-3.10%2B-0e7490?style=flat-square&logo=python&logoColor=white)](https://www.python.org/) [![based on](https://img.shields.io/badge/based%20on-jadx--mcp--server%20v6.5.0-0e7490?style=flat-square)](https://github.com/zinja-coder/jadx-mcp-server) [![license](https://img.shields.io/badge/license-Apache%202.0-10b981?style=flat-square)](LICENSE)
