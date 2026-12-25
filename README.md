@@ -203,6 +203,17 @@ Adding `--edit` to the second one also renames and comments, so use a throwaway 
 
 Most of this code was written by [Jafar Pathan](https://github.com/zinja-coder) and the [jadx-mcp-server contributors](https://github.com/zinja-coder/jadx-mcp-server/graphs/contributors). jadx itself is by [skylot](https://github.com/skylot). If the GUI plugin is useful to you, star [their repo](https://github.com/zinja-coder/jadx-ai-mcp) too.
 
+## Community
+
+<p align="center">
+  <a href="https://t.me/+WeB9czfzI54zNWY5">
+    <img src="https://img.shields.io/badge/Telegram-Reverse%20Engineering%20Discussion-2CA5E0?style=for-the-badge&logo=telegram&logoColor=white" alt="Telegram: Reverse Engineering Discussion" />
+  </a><br />
+  <a href="https://t.me/Fly_Phantom_Fly">
+    <img src="https://img.shields.io/badge/Telegram-%40Fly__Phantom__Fly-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="Telegram: @Fly_Phantom_Fly" />
+  </a>
+</p>
+
 ## License
 
 Apache 2.0, the same as upstream. See [LICENSE](LICENSE).
