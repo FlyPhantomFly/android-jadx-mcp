@@ -68,7 +68,8 @@ With JADX-GUI open on the same app, `--gui` tests that backend. `--gui --edit` a
 class and adds a comment in the open project** and undoes both; never run it against a project
 someone is working in. Lint with `uvx ruff check .`.
 
-Check that the README matches the registered tools:
+When the number of tools changes, use the `jadx-mcp-count-sync` skill; it also covers the GitHub
+description. Check that the README matches the registered tools:
 
 ```bash
 uv run python - <<'PY'

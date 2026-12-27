@@ -104,7 +104,7 @@ If the client cannot find `uv`, use its full path. For a client that speaks the 
 - "Work out what class `a.b.c` does, give it a proper name and leave a comment." (`get_class_source`, `rename_class`, `add_comment`)
 - "I'm stopped at a breakpoint. Explain how we got here." (`debug_get_stack_frames`, `debug_get_variables`)
 
-Two [agent skills](.opencode/skills) ship in the repo and are picked up by both opencode and Claude Code. `jadx-mcp` covers using the tools, and `jadx-mcp-dev` covers changing them.
+Three [agent skills](.opencode/skills) ship in the repo and are picked up by both opencode and Claude Code. `jadx-mcp` covers using the tools, `jadx-mcp-dev` covers changing them, and `jadx-mcp-count-sync` keeps the stated number of tools right.
 
 ## The tool set
 
